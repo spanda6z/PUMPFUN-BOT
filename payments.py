@@ -173,7 +173,7 @@ async def reconcile_order(
                 )
                 # Finalized chain block time decides whether a transfer arrived
                 # before the deadline, even if the next poll runs after expiry.
-                late = payment_time > current["expires_at"]
+                late = current["status"] in ("expired", "late_payment_review") or payment_time > current["expires_at"]
                 payment_status = "late" if late else "confirmed"
                 inserted = await conn.fetchval(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
@@ -186,6 +186,10 @@ async def reconcile_order(
                 if not inserted:
                     continue
                 if late:
+                    await conn.execute(
+                        """UPDATE orders SET status='late_payment_review',updated_at=NOW()
+                           WHERE id=$1""", current["id"]
+                    )
                     added += 1
                     continue
                 total = int(current["paid_lamports"]) + lamports
@@ -195,7 +199,7 @@ async def reconcile_order(
                     """UPDATE orders SET paid_lamports=$2,status=$3,
                        confirmed_at=CASE WHEN $3 IN ('paid','overpaid')
                                          THEN COALESCE(confirmed_at,NOW()) ELSE confirmed_at END
-                       WHERE id=$1""",
+                       ,updated_at=NOW() WHERE id=$1""",
                     current["id"], total, new_status,
                 )
                 if new_status in ("paid", "overpaid"):
@@ -220,11 +224,12 @@ async def payment_watch_job(context) -> None:
         # Expire unpaid/part-paid orders; retain them briefly to classify late deposits.
         await pool.execute(
             """UPDATE orders SET status='expired'
+               ,updated_at=NOW()
                WHERE status IN ('awaiting_payment','underpaid') AND expires_at < NOW()"""
         )
         orders = await pool.fetch(
             """SELECT * FROM orders
-               WHERE status IN ('awaiting_payment','underpaid','expired')
+               WHERE status IN ('awaiting_payment','underpaid','expired','late_payment_review')
                  AND expires_at > NOW() - INTERVAL '24 hours'
                ORDER BY created_at ASC LIMIT 100"""
         )
@@ -233,5 +238,57 @@ async def payment_watch_job(context) -> None:
                 await reconcile_order(pool, client, order)
             except Exception:
                 log.exception("Payment reconciliation failed for order %s", order["id"])
+        # Notify users only when the persisted order status changes; failed
+        # Telegram sends remain eligible for retry on the next watcher tick.
+        pending_notices = await pool.fetch(
+            """SELECT id,user_id,mint,tier,status,amount_lamports,paid_lamports,
+                      wallet_address,expires_at
+               FROM orders WHERE status IS DISTINCT FROM notified_status
+                 AND created_at > NOW() - INTERVAL '7 days'
+               ORDER BY created_at LIMIT 100"""
+        )
+        for row in pending_notices:
+            paid = int(row["paid_lamports"] or 0) / LAMPORTS_PER_SOL
+            due = int(row["amount_lamports"]) / LAMPORTS_PER_SOL
+            if row["status"] == "underpaid":
+                message = (
+                    f"Payment partially received for your {row['tier']} promotion. "
+                    f"Received {paid:.9f}/{due:.9f} SOL. Send the remaining amount to "
+                    f"<code>{row['wallet_address']}</code> before "
+                    f"{row['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}."
+                )
+            elif row["status"] == "paid":
+                message = (
+                    f"✅ Payment confirmed for <code>{row['mint']}</code>. "
+                    "Your promotion is queued for a sponsored channel slot."
+                )
+            elif row["status"] == "overpaid":
+                message = (
+                    f"Payment received, but {paid-due:.9f} SOL is above the order amount. "
+                    "Your promotion is held for manual payment review. Contact support."
+                )
+            elif row["status"] == "late_payment_review":
+                message = (
+                    "A SOL transfer reached your expired order wallet. It has been recorded "
+                    "for manual review and has not been credited automatically. Contact support."
+                )
+            elif row["status"] == "expired":
+                message = (
+                    "Your promotion payment window expired before the full amount was received. "
+                    "Do not send more SOL to this order address; contact support if you already paid."
+                )
+            else:
+                continue
+            try:
+                await context.bot.send_message(
+                    chat_id=row["user_id"], text=message, parse_mode="HTML",
+                    disable_web_page_preview=True,
+                )
+                await pool.execute(
+                    "UPDATE orders SET notified_status=$2 WHERE id=$1 AND status=$2",
+                    row["id"], row["status"],
+                )
+            except Exception:
+                log.exception("Could not notify user %s about order %s", row["user_id"], row["id"])
     except Exception:
         log.exception("Payment watcher job failed")
