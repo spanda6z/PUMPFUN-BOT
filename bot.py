@@ -14,7 +14,7 @@ from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
 from helius import sync_helius_webhook, HeliusConfigError
-from payments import configured_price, create_promotion_order, payment_watch_job, PaymentConfigurationError
+from payments import (configured_price, create_promotion_order, payment_watch_job,\n                      PaymentConfigurationError, sol_to_lamports, verify_finalized_refund)
 from promotions import promotion_lifecycle_job
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
@@ -33,7 +33,7 @@ WELCOME = (
     "Welcome to Pumpfun Bot! Track every buy on your token, see what's "
     "trending on Pump.fun, or get your coin promoted."
 )
-CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")\nSIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{80,90}$")
 
 HELP_TEXT = (
     "❓ <b>Help</b>\n"
@@ -695,6 +695,102 @@ async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     await update.effective_message.reply_text("Token ban removed. Group admins can resume tracking with /track.")
 
 
+async def refundrecord_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Record a refund only after verifying its finalized treasury transfer on-chain."""
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 4:
+        await update.effective_message.reply_text(
+            "Usage: /refundrecord <order-uuid> <recipient-wallet> <amount-SOL> <transaction-signature>"
+        )
+        return
+    try:
+        order_id = str(UUID(context.args[0]))
+    except ValueError:
+        await update.effective_message.reply_text("Enter a valid order UUID.")
+        return
+    recipient, amount_text, signature = context.args[1:]
+    if not CA_RE.fullmatch(recipient) or not SIG_RE.fullmatch(signature):
+        await update.effective_message.reply_text("Recipient wallet or transaction signature is invalid.")
+        return
+    try:
+        amount_lamports = sol_to_lamports(Decimal(amount_text))
+    except Exception:
+        await update.effective_message.reply_text("Enter a positive SOL amount with at most 9 decimal places.")
+        return
+    treasury = os.getenv("MAIN_WALLET_ADDRESS", "").strip()
+    client = context.application.bot_data.get("payment_http")
+    if not treasury or not CA_RE.fullmatch(treasury) or not client:
+        await update.effective_message.reply_text("Treasury wallet or Solana RPC is not configured.")
+        return
+    pool = context.application.bot_data["db"]
+    order = await pool.fetchrow(
+        "SELECT id,user_id,paid_lamports FROM orders WHERE id=$1", order_id
+    )
+    if not order:
+        await update.effective_message.reply_text("Order not found.")
+        return
+    try:
+        block_time = await verify_finalized_refund(
+            client, signature, treasury, recipient, amount_lamports
+        )
+    except Exception:
+        log.exception("Could not verify refund signature %s", signature)
+        await update.effective_message.reply_text("Solana RPC verification failed. Retry later.")
+        return
+    if block_time is None:
+        await update.effective_message.reply_text(
+            "Refund not recorded: the finalized transaction does not prove the exact recipient credit and treasury debit."
+        )
+        return
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Lock the order while checking the cumulative refund ceiling.
+            current = await conn.fetchrow(
+                "SELECT id FROM orders WHERE id=$1 FOR UPDATE", order["id"]
+            )
+            if not current:
+                await update.effective_message.reply_text("Order not found.")
+                return
+            refundable = await conn.fetchval(
+                """SELECT COALESCE(SUM(lamports),0) FROM payments
+                   WHERE order_id=$1 AND status IN ('confirmed','late')""",
+                order["id"],
+            )
+            already_refunded = await conn.fetchval(
+                "SELECT COALESCE(SUM(lamports),0) FROM refunds WHERE order_id=$1",
+                order["id"],
+            )
+            if int(already_refunded or 0) + amount_lamports > int(refundable or 0):
+                await update.effective_message.reply_text(
+                    "Refund exceeds the order's recorded finalized receipts."
+                )
+                return
+            inserted = await conn.fetchval(
+                """INSERT INTO refunds(signature,order_id,recipient,lamports,block_time,created_by)
+                   VALUES($1,$2,$3,$4,$5,$6)
+                   ON CONFLICT(signature) DO NOTHING RETURNING TRUE""",
+                signature, order["id"], recipient, amount_lamports, block_time,
+                update.effective_user.id,
+            )
+            if not inserted:
+                await update.effective_message.reply_text("This refund transaction is already recorded.")
+                return
+            await conn.execute(
+                """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
+                   VALUES($1,'record_verified_refund',$2,
+                          jsonb_build_object('lamports',$3,'recipient',$4,'signature',$5))""",
+                update.effective_user.id, order_id, amount_lamports, recipient, signature,
+            )
+    await update.effective_message.reply_text(
+        f"✅ Verified refund recorded: {Decimal(amount_lamports) / Decimal(1_000_000_000):.9f} SOL\n"
+        f"Recipient: <code>{escape(recipient)}</code>\n"
+        f'<a href="https://solscan.io/tx/{escape(signature, quote=True)}">View finalized transaction</a>',
+        parse_mode="HTML", disable_web_page_preview=True,
+    )
+
+
 async def promoremove_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update.effective_user.id):
         await update.effective_message.reply_text("Not authorized.")
@@ -1129,6 +1225,7 @@ def main() -> None:
     app.add_handler(CommandHandler("ban", ban_command))
     app.add_handler(CommandHandler("unban", unban_command))
     app.add_handler(CommandHandler("promoremove", promoremove_command))
+    app.add_handler(CommandHandler("refundrecord", refundrecord_command))
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
     app.add_handler(MessageHandler(filters.StatusUpdate.MY_CHAT_MEMBER, on_my_chat_member))
