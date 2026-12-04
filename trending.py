@@ -46,9 +46,12 @@ def organic_score(pair: dict[str, Any]) -> float:
     activity = 8 * math.log1p(vol5) + 5 * math.log1p(vol1) + 2 * math.log1p(vol24)
     buy_ratio_5m = buys_5m / max(1.0, buys_5m + sells_5m)
     buy_ratio_1h = buys_1h / max(1.0, buys_1h + sells_1h)
+    # Reward actual transaction count as well as buy-side balance. A ratio
+    # alone can make a token with one trade look deceptively strong.
+    count_quality = 3 * math.log1p(buys_5m + sells_5m) + 2 * math.log1p(buys_1h + sells_1h)
     flow = 12 * buy_ratio_5m + 8 * buy_ratio_1h
     liquidity_quality = 5 * math.log1p(liquidity)
-    return round(activity + flow + liquidity_quality, 4)
+    return round(activity + count_quality + flow + liquidity_quality, 4)
 
 
 def normalize_pair(pair: dict[str, Any], mint: str) -> dict[str, Any] | None:
@@ -164,13 +167,23 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
 
     async with pool.acquire() as conn:
         async with conn.transaction():
+            # Serialize concurrent timer/manual refresh writes across bot instances.
+            acquired = await conn.fetchval("SELECT pg_try_advisory_xact_lock(72419031)")
+            if not acquired:
+                return 0
             for row in accepted:
+                values = (
+                    row["mint"], row["symbol"], row["name"], row["price_usd"],
+                    row["market_cap_usd"], row["liquidity_usd"], row["volume_5m"],
+                    row["volume_1h"], row["volume_24h"], row["price_change_1h"],
+                    row["buys_5m"], row["sells_5m"], row["pair_created_at"], row["score"],
+                )
                 await conn.execute(
                     """INSERT INTO trending_snapshots
                        (mint,symbol,name,price_usd,market_cap_usd,liquidity_usd,
                         volume_5m,volume_1h,volume_24h,price_change_1h,
-                        buys_5m,sells_5m,pair_created_at,score,updated_at)
-                       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NOW())
+                        buys_5m,sells_5m,pair_created_at,score,dex_url,updated_at)
+                       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,NOW())
                        ON CONFLICT(mint) DO UPDATE SET
                         symbol=EXCLUDED.symbol,name=EXCLUDED.name,
                         price_usd=EXCLUDED.price_usd,market_cap_usd=EXCLUDED.market_cap_usd,
@@ -179,19 +192,30 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
                         price_change_1h=EXCLUDED.price_change_1h,
                         buys_5m=EXCLUDED.buys_5m,sells_5m=EXCLUDED.sells_5m,
                         pair_created_at=EXCLUDED.pair_created_at,
-                        score=EXCLUDED.score,updated_at=NOW()""",
+                        score=EXCLUDED.score,dex_url=EXCLUDED.dex_url,updated_at=NOW()""",
+                    *values, row["url"],
+                )
+                await conn.execute(
+                    """INSERT INTO trending_history
+                       (mint,symbol,name,price_usd,market_cap_usd,liquidity_usd,
+                        volume_5m,volume_1h,volume_24h,buys_5m,sells_5m,score)
+                       VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)""",
                     row["mint"], row["symbol"], row["name"], row["price_usd"],
                     row["market_cap_usd"], row["liquidity_usd"], row["volume_5m"],
-                    row["volume_1h"], row["volume_24h"], row["price_change_1h"],
-                    row["buys_5m"], row["sells_5m"], row["pair_created_at"], row["score"],
+                    row["volume_1h"], row["volume_24h"], row["buys_5m"],
+                    row["sells_5m"], row["score"],
                 )
+            # Keep bounded history; the leaderboard currently needs short-term context.
+            await conn.execute(
+                "DELETE FROM trending_history WHERE snapshot_at < NOW() - INTERVAL '14 days'"
+            )
     return len(accepted)
 
 
 async def get_organic_leaderboard(pool: asyncpg.Pool, limit: int = 10) -> list[asyncpg.Record]:
     return await pool.fetch(
         """SELECT mint,name,symbol,price_usd,market_cap_usd,liquidity_usd,
-                  volume_5m,volume_1h,volume_24h,buys_5m,sells_5m,score,updated_at
+                  volume_5m,volume_1h,volume_24h,buys_5m,sells_5m,score,dex_url,updated_at
            FROM trending_snapshots
            WHERE updated_at > NOW() - INTERVAL '15 minutes'
            ORDER BY score DESC, volume_1h DESC
