@@ -50,7 +50,9 @@ Per-order wallet secrets are encrypted at rest, but automated settlement, refund
 - Group `/track <mint>`, `/status`, `/stoptrack`, and `/minbuy <SOL>` commands with Telegram admin checks.
 - Explicit admin confirmation before replacing a group's existing tracked mint.
 - Token-ban check before enabling a tracked mint.
-- Owner-only admin panel for overview, recent orders and tracked groups; audited `/price`, `/slots`, `/ban`, `/unban`, and `/promoremove` operations.\n- Serialized PostgreSQL migrations so the bot and webhook services can safely start against the same database.\n- GitHub Actions compile and unit-test checks.
+- Owner-only admin panel for overview, recent orders and tracked groups; audited `/price`, `/slots`, `/ban`, `/unban`, and `/promoremove` operations.
+- Serialized PostgreSQL migrations so the bot and webhook services can safely start against the same database.
+- GitHub Actions compile and unit-test checks.
 
 ### Implemented in progress
 - Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries return HTTP 503 for redelivery; already-sent group alerts remain idempotent.
