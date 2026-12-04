@@ -421,12 +421,16 @@ async def admin_overview(pool) -> str:
     orders = await pool.fetchval("SELECT COUNT(*) FROM orders") or 0
     pending = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status IN ('awaiting_payment','underpaid')") or 0
     review = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status='overpaid'") or 0
+    promo_review = await pool.fetchval(
+        "SELECT COUNT(*) FROM promotions WHERE status IN ('payment_review','publish_uncertain')"
+    ) or 0
     live = await pool.fetchval("SELECT COUNT(*) FROM promotions WHERE status='live'") or 0
     paid = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM payments WHERE status='confirmed'") or 0
     return (
         "📊 <b>Owner overview</b>\n"
         f"Active tracked groups: {groups}\n"
         f"Orders: {orders} · Awaiting payment: {pending} · Overpayment review: {review}\n"
+        f"Promotion manual reviews: {promo_review}\n"
         f"Live promotions: {live}\n"
         f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL"
     )
@@ -585,7 +589,7 @@ async def promoremove_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         return
     pool = context.application.bot_data["db"]
     row = await pool.fetchrow(
-        "UPDATE promotions SET status='removed' WHERE id=$1::uuid RETURNING id,mint",
+        "UPDATE promotions SET status='removed',updated_at=NOW() WHERE id=$1::uuid RETURNING id,mint,channel_message_id",
         promotion_id,
     )
     if not row:
@@ -596,6 +600,16 @@ async def promoremove_command(update: Update, context: ContextTypes.DEFAULT_TYPE
            VALUES($1,'remove_promotion',$2)""",
         update.effective_user.id, str(row["id"]),
     )
+    channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
+    if channel_id and row["channel_message_id"]:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=channel_id, message_id=row["channel_message_id"],
+                text="⚪ <b>SPONSORED PROMOTION REMOVED</b>",
+                parse_mode="HTML", reply_markup=None, disable_web_page_preview=True,
+            )
+        except Exception:
+            log.exception("Could not edit removed promotion message %s", row["id"])
     await update.effective_message.reply_text(
         f"Promotion removed for <code>{escape(str(row['mint']))}</code>.",
         parse_mode="HTML",
