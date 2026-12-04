@@ -39,6 +39,14 @@ WELCOME = (
 CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
 SIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{80,90}$")
 
+
+def extract_ca(text: str) -> str | None:
+    """Return the first Solana-address-shaped token in a message."""
+    for candidate in re.findall(r"[1-9A-HJ-NP-Za-km-z]{32,44}", text or ""):
+        if CA_RE.fullmatch(candidate):
+            return candidate
+    return None
+
 HELP_TEXT = (
     "❓ <b>Help</b>\n"
     "/start · main menu\n"
@@ -872,15 +880,14 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         prompt = (replied.text or replied.caption or "").lower()
         if "track a token" not in prompt and "send me the solana contract address" not in prompt:
             return
-        match = CA_RE.search(text)
-        if not match:
+        mint = extract_ca(text)
+        if not mint:
             await message.reply_text("Please reply to the Track a Token message with a valid Solana contract address.")
             return
         member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
         if member.status not in ("administrator", "creator"):
             await message.reply_text("Only group admins can configure token tracking.")
             return
-        mint = match.group(0)
         try:
             token = await lookup_token(mint)
         except Exception:
@@ -946,7 +953,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     )
     if action == "track":
         await message.reply_text(
-            "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\n\n" + details,
+            "✅ Token found. Add me to a group as an admin, then reply to my Track a Token message with the CA.\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
