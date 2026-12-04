@@ -431,13 +431,15 @@ async def admin_overview(pool) -> str:
     ) or 0
     live = await pool.fetchval("SELECT COUNT(*) FROM promotions WHERE status='live'") or 0
     paid = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM payments WHERE status='confirmed'") or 0
+    refunded = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM refunds") or 0
     return (
         "📊 <b>Owner overview</b>\n"
         f"Active tracked groups: {groups}\n"
         f"Orders: {orders} · Awaiting payment: {pending} · Overpayment review: {review}\n"
         f"Promotion manual reviews: {promo_review}\n"
         f"Live promotions: {live}\n"
-        f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL"
+        f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL\n"
+        f"Verified refunds: {int(refunded) / 1_000_000_000:.4f} SOL"
     )
 
 
@@ -526,6 +528,10 @@ async def order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
     due = int(order["amount_lamports"]) / 1_000_000_000
     paid = int(order["paid_lamports"] or 0) / 1_000_000_000
+    refunded_lamports = await pool.fetchval(
+        "SELECT COALESCE(SUM(lamports),0) FROM refunds WHERE order_id=$1", order["id"]
+    )
+    refunded = int(refunded_lamports or 0) / 1_000_000_000
     lines = [
         "🧾 <b>Order inspection</b>",
         f"ID: <code>{order['id']}</code>",
@@ -534,6 +540,7 @@ async def order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         f"Tier: {escape(str(order['tier']))} · {order['duration_hours']}h",
         f"Status: <b>{escape(str(order['status']))}</b>",
         f"Received: {paid:.9f}/{due:.9f} SOL",
+        f"Verified refunded: {refunded:.9f} SOL",
         f"Deposit wallet: <code>{escape(str(order['wallet_address']))}</code>",
         f"Deadline: {order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}",
         "\n<b>Recorded transfers</b>",
