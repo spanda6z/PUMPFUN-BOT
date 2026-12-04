@@ -30,9 +30,16 @@ def test_finalized_deposit_uses_destination_balance_delta(monkeypatch):
             pass
         def json(self):
             return {"result": {
-                "transaction": {"message": {"accountKeys": [
-                    {"pubkey": "sender"}, {"pubkey": "deposit-wallet"}
-                ]}},
+                "transaction": {"message": {
+                    "accountKeys": [{"pubkey": "sender"}, {"pubkey": "deposit-wallet"}],
+                    "instructions": [{
+                        "program": "system",
+                        "parsed": {"type": "transfer", "info": {
+                            "source": "sender", "destination": "deposit-wallet",
+                            "lamports": 1_000_000_000,
+                        }},
+                    }],
+                }},
                 "meta": {"err": None, "preBalances": [2_000_000_000, 0],
                          "postBalances": [1_000_000_000, 1_000_000_000]},
                 "blockTime": 1_800_000_000,
@@ -176,4 +183,57 @@ def test_verified_refund_requires_exact_recipient_credit_and_treasury_debit(monk
     }
     assert asyncio.run(verify_finalized_refund(
         Client(wrong_transfer_amount), "sig", "treasury", "recipient", 1_000_000_000
+    )) is None
+
+
+
+def test_finalized_deposit_requires_explicit_transfer_and_credits_only_transfer_amount(monkeypatch):
+    monkeypatch.setenv("SOLANA_RPC_URL", "https://rpc.example.invalid")
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"result": self.payload}
+
+    class Client:
+        def __init__(self, payload):
+            self.payload = payload
+        async def post(self, *args, **kwargs):
+            return Response(self.payload)
+
+    unrelated_credit = {
+        "transaction": {"message": {"accountKeys": ["deposit-wallet"], "instructions": []}},
+        "meta": {"err": None, "preBalances": [0], "postBalances": [2_000_000_000]},
+        "blockTime": 1_800_000_000,
+    }
+    assert asyncio.run(_finalized_deposit(
+        Client(unrelated_credit), "sig", "deposit-wallet"
+    )) is None
+
+    transfer_plus_unrelated_credit = {
+        "transaction": {"message": {"accountKeys": ["sender", "deposit-wallet"], "instructions": [{
+            "program": "system",
+            "parsed": {"type": "transfer", "info": {
+                "source": "sender", "destination": "deposit-wallet",
+                "lamports": 1_000_000_000,
+            }},
+        }]}},
+        "meta": {"err": None, "preBalances": [2_000_000_000, 0],
+                 "postBalances": [1_000_000_000, 2_000_000_000]},
+        "blockTime": 1_800_000_001,
+    }
+    assert asyncio.run(_finalized_deposit(
+        Client(transfer_plus_unrelated_credit), "sig", "deposit-wallet"
+    )) == (1_000_000_000, 1_800_000_001)
+
+    insufficient_net_credit = {
+        **transfer_plus_unrelated_credit,
+        "meta": {"err": None, "preBalances": [2_000_000_000, 0],
+                 "postBalances": [1_000_000_000, 999_999_999]},
+    }
+    assert asyncio.run(_finalized_deposit(
+        Client(insufficient_net_credit), "sig", "deposit-wallet"
     )) is None
