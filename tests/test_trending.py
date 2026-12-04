@@ -57,3 +57,12 @@ def test_score_rewards_transaction_count_not_just_buy_ratio():
     baseline = organic_score(pair)
     pair["txns"]["m5"] = {"buys": 200, "sells": 50}
     assert organic_score(pair) > baseline
+
+
+def test_organic_score_ignores_any_buyer_or_promotion_metadata():
+    pair = sample_pair()
+    baseline = organic_score(pair)
+    pair["uniqueBuyers"] = 100000
+    pair["topBuyerShare"] = 1.0
+    pair["paidPromotion"] = True
+    assert organic_score(pair) == baseline
