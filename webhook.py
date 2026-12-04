@@ -159,7 +159,7 @@ async def process_transaction(tx: dict[str, Any]) -> int:
             """INSERT INTO seen_transactions
                (signature,mint,buyer,sol_amount,token_amount)
                VALUES($1,$2,$3,$4,$5)
-               ON CONFLICT(signature) DO NOTHING""",
+               ON CONFLICT(signature,mint) DO NOTHING""",
             signature, mint, details["buyer"], details["sol_amount"],
             details["token_amount"],
         )
