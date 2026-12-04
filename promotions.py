@@ -177,6 +177,20 @@ async def promotion_lifecycle_job(context) -> None:
     if not pool or not channel_id:
         return
     try:
+        banned_queued = await pool.fetch(
+            """UPDATE promotions p SET status='rejected',
+               last_error='Token is owner-banned',updated_at=NOW()
+               FROM orders o
+               WHERE o.id=p.order_id AND p.status='queued'
+                 AND EXISTS(SELECT 1 FROM token_bans b WHERE b.mint=p.mint)
+               RETURNING o.user_id,p.mint"""
+        )
+        for row in banned_queued:
+            await _notify_user(
+                context.bot, row["user_id"],
+                f"Your paid promotion for <code>{escape(str(row['mint']))}</code> was stopped because the token was blocked by the owner. Contact support for manual resolution.",
+            )
+
         # A process crash during Telegram send is ambiguous. Escalate rather than
         # resending and potentially double-publishing a paid placement.
         uncertain = await pool.fetch(
