@@ -379,6 +379,208 @@ async def mypromos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
     )
 
 
+def is_owner(user_id: int | None) -> bool:
+    configured = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+    return bool(configured and user_id is not None and str(user_id) == configured)
+
+
+def admin_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("📊 Overview", callback_data="admin_overview"),
+         InlineKeyboardButton("🧾 Recent orders", callback_data="admin_orders")],
+        [InlineKeyboardButton("👥 Groups", callback_data="admin_groups")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
+    ])
+
+
+async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    await update.effective_message.reply_text(
+        "🛠 <b>Owner panel</b>\nUse the controls below. Price and slot settings are stored in PostgreSQL.",
+        parse_mode="HTML", reply_markup=admin_keyboard(),
+    )
+
+
+async def admin_overview(pool) -> str:
+    groups = await pool.fetchval("SELECT COUNT(*) FROM groups WHERE is_active=TRUE") or 0
+    orders = await pool.fetchval("SELECT COUNT(*) FROM orders") or 0
+    pending = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status='awaiting_payment'") or 0
+    live = await pool.fetchval("SELECT COUNT(*) FROM promotions WHERE status='live'") or 0
+    paid = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM payments WHERE status='confirmed'") or 0
+    return (
+        "📊 <b>Owner overview</b>\n"
+        f"Active tracked groups: {groups}\n"
+        f"Orders: {orders} · Awaiting payment: {pending}\n"
+        f"Live promotions: {live}\n"
+        f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL"
+    )
+
+
+async def admin_orders(pool) -> str:
+    rows = await pool.fetch(
+        """SELECT id,mint,tier,status,amount_lamports,created_at
+           FROM orders ORDER BY created_at DESC LIMIT 10"""
+    )
+    if not rows:
+        return "🧾 <b>Recent orders</b>\nNo orders have been created."
+    lines = ["🧾 <b>Recent orders</b>"]
+    for row in rows:
+        lines.append(
+            f"\n<code>{str(row['id'])[:8]}</code> · {escape(str(row['tier']))} · "
+            f"{escape(str(row['status']))}\nCA: <code>{escape(str(row['mint']))}</code>\n"
+            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+        )
+    return "\n".join(lines)
+
+
+async def admin_groups(pool) -> str:
+    rows = await pool.fetch(
+        """SELECT chat_id,title,tracked_mint,min_buy_sol,max_alerts_per_minute
+           FROM groups WHERE is_active=TRUE ORDER BY created_at DESC LIMIT 20"""
+    )
+    if not rows:
+        return "👥 <b>Tracked groups</b>\nNo active groups."
+    lines = ["👥 <b>Active tracked groups</b>"]
+    for row in rows:
+        lines.append(
+            f"\n<b>{escape(str(row['title']))}</b> (<code>{row['chat_id']}</code>)\n"
+            f"Mint: <code>{escape(str(row['tracked_mint'] or ''))}</code>\n"
+            f"Min buy: {row['min_buy_sol']} SOL · Cap: {row['max_alerts_per_minute']}/min"
+        )
+    return "\n".join(lines)
+
+
+async def price_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 2 or context.args[0].lower() not in {"starter", "boost", "premium"}:
+        await update.effective_message.reply_text("Usage: /price <starter|boost|premium> <SOL>")
+        return
+    try:
+        amount = Decimal(context.args[1])
+    except InvalidOperation:
+        amount = Decimal("-1")
+    if not amount.is_finite() or amount <= 0 or amount > 100000:
+        await update.effective_message.reply_text("Price must be greater than 0 and at most 100000 SOL.")
+        return
+    tier = context.args[0].lower()
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        """INSERT INTO app_settings(key,value) VALUES($1,$2)
+           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
+        f"promo_price_{tier}", str(amount),
+    )
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
+           VALUES($1,'set_promo_price',$2,jsonb_build_object('sol',$3))""",
+        update.effective_user.id, tier, str(amount),
+    )
+    await update.effective_message.reply_text(f"{tier.title()} price saved: {amount} SOL.")
+
+
+async def slots_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 2 or context.args[0].lower() not in {"starter", "boost", "premium"}:
+        await update.effective_message.reply_text("Usage: /slots <starter|boost|premium> <count>")
+        return
+    try:
+        count = int(context.args[1])
+    except ValueError:
+        count = -1
+    if count < 0 or count > 1000:
+        await update.effective_message.reply_text("Slot count must be from 0 to 1000.")
+        return
+    tier = context.args[0].lower()
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        """INSERT INTO app_settings(key,value) VALUES($1,$2)
+           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
+        f"promo_slots_{tier}", str(count),
+    )
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
+           VALUES($1,'set_promo_slots',$2,jsonb_build_object('count',$3))""",
+        update.effective_user.id, tier, count,
+    )
+    await update.effective_message.reply_text(f"{tier.title()} slot limit saved: {count}.")
+
+
+async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if not context.args or not CA_RE.fullmatch(context.args[0]):
+        await update.effective_message.reply_text("Usage: /ban <Solana mint> [reason]")
+        return
+    mint = context.args[0]
+    reason = " ".join(context.args[1:])[:500]
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        """INSERT INTO token_bans(mint,reason,created_by) VALUES($1,$2,$3)
+           ON CONFLICT(mint) DO UPDATE SET reason=EXCLUDED.reason,created_by=EXCLUDED.created_by""",
+        mint, reason, update.effective_user.id,
+    )
+    await pool.execute("UPDATE groups SET is_active=FALSE WHERE tracked_mint=$1", mint)
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
+           VALUES($1,'ban_token',$2,jsonb_build_object('reason',$3))""",
+        update.effective_user.id, mint, reason,
+    )
+    try:
+        await sync_helius_webhook(pool)
+    except Exception:
+        log.exception("Helius sync failed after token ban")
+    await update.effective_message.reply_text(f"Token banned and group tracking paused: <code>{escape(mint)}</code>", parse_mode="HTML")
+
+
+async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 1 or not CA_RE.fullmatch(context.args[0]):
+        await update.effective_message.reply_text("Usage: /unban <Solana mint>")
+        return
+    pool = context.application.bot_data["db"]
+    await pool.execute("DELETE FROM token_bans WHERE mint=$1", context.args[0])
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target)
+           VALUES($1,'unban_token',$2)""",
+        update.effective_user.id, context.args[0],
+    )
+    await update.effective_message.reply_text("Token ban removed. Group admins can resume tracking with /track.")
+
+
+async def promoremove_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 1:
+        await update.effective_message.reply_text("Usage: /promoremove <promotion UUID>")
+        return
+    pool = context.application.bot_data["db"]
+    row = await pool.fetchrow(
+        "UPDATE promotions SET status='removed' WHERE id=$1::uuid RETURNING id,mint",
+        context.args[0],
+    )
+    if not row:
+        await update.effective_message.reply_text("Promotion not found.")
+        return
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target)
+           VALUES($1,'remove_promotion',$2)""",
+        update.effective_user.id, str(row["id"]),
+    )
+    await update.effective_message.reply_text(
+        f"Promotion removed for <code>{escape(str(row['mint']))}</code>.",
+        parse_mode="HTML",
+    )
+
+
 async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     support = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
     msg = f"Contact @{support} for support." if support else "Support contact has not been configured yet."
@@ -610,7 +812,7 @@ def main() -> None:
     app.add_handler(CommandHandler("trending", trending_command))
     app.add_handler(CommandHandler("promote", promote_command))
     app.add_handler(CommandHandler("mypromos", mypromos_command))
-    app.add_handler(CommandHandler("support", support_command))
+    app.add_handler(CommandHandler("support", support_command))\n    app.add_handler(CommandHandler("admin", admin_command))\n    app.add_handler(CommandHandler("price", price_command))\n    app.add_handler(CommandHandler("slots", slots_command))\n    app.add_handler(CommandHandler("ban", ban_command))\n    app.add_handler(CommandHandler("unban", unban_command))\n    app.add_handler(CommandHandler("promoremove", promoremove_command))
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
     app.add_handler(MessageHandler(filters.StatusUpdate.MY_CHAT_MEMBER, on_my_chat_member))
