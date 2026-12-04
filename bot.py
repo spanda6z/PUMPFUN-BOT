@@ -82,6 +82,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_menu(update, context)
 
 
+async def enable_group_tracking(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, title: str, user_id: int, mint: str
+) -> None:
+    pool = context.application.bot_data["db"]
+    await save_group(pool, chat_id, title, user_id)
+    await set_tracked_token(pool, chat_id, mint)
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync skipped: %s", exc)
+    except Exception:
+        log.exception("Helius subscription sync failed; tracked token remains saved")
+
+
 async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
     if chat and chat.type != "private":
@@ -114,16 +128,28 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
         if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
             await update.effective_message.reply_text("This token is blocked from tracking.")
             return
-        await save_group(pool, chat.id, chat.title or str(chat.id), update.effective_user.id)
-        await set_tracked_token(pool, chat.id, mint)
-        try:
-            await sync_helius_webhook(pool)
-        except HeliusConfigError as exc:
-            log.warning("Helius subscription sync skipped: %s", exc)
-        except Exception:
-            log.exception("Helius subscription sync failed; tracked token remains saved")
+        row = await get_group(pool, chat.id)
+        previous = row["tracked_mint"] if row else None
+        if previous and previous != mint:
+            context.chat_data["pending_track"] = {
+                "mint": mint, "user_id": update.effective_user.id,
+                "name": token["name"], "symbol": token["symbol"],
+            }
+            await update.effective_message.reply_text(
+                f"⚠️ This group is already tracking <code>{previous}</code>.\\n"
+                f"Replace it with <b>{token['name']}</b> ({token['symbol']})?",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Replace token", callback_data="track_confirm"),
+                    InlineKeyboardButton("Cancel", callback_data="track_cancel"),
+                ]]),
+            )
+            return
+        await enable_group_tracking(
+            context, chat.id, chat.title or str(chat.id), update.effective_user.id, mint
+        )
         await update.effective_message.reply_text(
-            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\nMint: <code>{mint}</code>",
+            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\\nMint: <code>{mint}</code>",
             parse_mode="HTML", disable_web_page_preview=True
         )
         return
@@ -186,6 +212,10 @@ async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
         await update.effective_message.reply_text("Enter a valid amount from 0 to 1000 SOL.")
         return
     pool = context.application.bot_data["db"]
+    row = await get_group(pool, chat.id)
+    if not row:
+        await update.effective_message.reply_text("Set a tracked token with /track first.")
+        return
     await pool.execute(
         "UPDATE groups SET min_buy_sol=$2 WHERE chat_id=$1",
         chat.id, amount,
@@ -310,6 +340,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
             ]),
         )
+    elif action == "track_confirm":
+        chat = update.effective_chat
+        pending = context.chat_data.get("pending_track")
+        if not chat or not pending or pending.get("user_id") != update.effective_user.id:
+            await query.edit_message_text("This replacement request has expired or belongs to another admin.")
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.edit_message_text("Only group admins can replace the tracked token.")
+            return
+        await enable_group_tracking(
+            context, chat.id, chat.title or str(chat.id), update.effective_user.id, pending["mint"]
+        )
+        context.chat_data.pop("pending_track", None)
+        await query.edit_message_text(
+            f"Tracking enabled for <b>{pending['name']}</b> ({pending['symbol']})\\n"
+            f"Mint: <code>{pending['mint']}</code>",
+            parse_mode="HTML",
+        )
+    elif action == "track_cancel":
+        pending = context.chat_data.get("pending_track")
+        if pending and pending.get("user_id") == update.effective_user.id:
+            context.chat_data.pop("pending_track", None)
+        await query.edit_message_text("Token replacement cancelled.")
     elif action == "help":
         await query.edit_message_text(HELP_TEXT, parse_mode="HTML", reply_markup=back_keyboard())
 
