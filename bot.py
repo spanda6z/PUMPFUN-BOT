@@ -458,9 +458,13 @@ async def admin_orders(pool) -> str:
 
 async def admin_review(pool) -> str:
     orders = await pool.fetch(
-        """SELECT id,mint,status,paid_lamports,amount_lamports
-           FROM orders WHERE status IN ('overpaid','late_payment_review')
-           ORDER BY updated_at DESC LIMIT 10"""
+        """SELECT o.id,o.mint,o.status,o.paid_lamports,o.amount_lamports,
+                  (SELECT COUNT(*) FROM payments p
+                   WHERE p.order_id=o.id AND p.status='late') AS late_payments
+           FROM orders o
+           WHERE o.status IN ('overpaid','late_payment_review')
+              OR EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status='late')
+           ORDER BY o.updated_at DESC LIMIT 10"""
     )
     promotions = await pool.fetch(
         """SELECT p.id,p.mint,p.status,o.user_id
@@ -476,7 +480,8 @@ async def admin_review(pool) -> str:
             f"\nOrder <code>{row['id']}</code> · {escape(str(row['status']))}\n"
             f"CA: <code>{escape(str(row['mint']))}</code>\n"
             f"Paid: {int(row['paid_lamports']) / 1_000_000_000:.4f}/"
-            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL · "
+            f"Late transfers: {row['late_payments']}"
         )
     for row in promotions:
         lines.append(
