@@ -114,7 +114,7 @@ These settings and admin views are not a complete payment operations system. The
 
 ## Paid promotion checkout foundation (not launch-ready)
 
-The bot can create a one-time deposit address per promotion order and encrypt the generated keypair bytes with `WALLET_ENCRYPTION_KEY`. It polls `SOLANA_RPC_URL` for finalized transactions, measures the deposit address balance delta, and records signatures idempotently. Orders support a 30-minute payment window, cumulative partial payments, expired/late payment review, overpayment review, and user notifications. Paid exact-amount orders create a queued promotion. When enabled and a channel is configured, paid placements publish with a distinct `SPONSORED · PROMOTED` label, are queued against per-tier slot caps, and are edited when their duration expires. Overpaid orders create a promotion in `payment_review` and are not queued.
+The bot can create a one-time deposit address per promotion order and encrypt the generated keypair bytes with `WALLET_ENCRYPTION_KEY`. It polls `SOLANA_RPC_URL` for finalized transactions, measures the deposit address balance delta, and records signatures idempotently. Orders support a 30-minute payment window, cumulative partial payments, expired/late payment review, overpayment review, and user notifications. Paid exact-amount orders create a queued promotion. When enabled and a channel is configured, paid placements publish with a distinct `SPONSORED · PROMOTED` label, are queued against per-tier slot caps, and are edited when their duration expires; failed expiry edits are retried idempotently until Telegram confirms the edit. Overpaid orders create a promotion in `payment_review` and are not queued.
 
 To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`, and `/price premium 5` (example values only). The bot requires a valid Fernet key and a Solana mainnet RPC endpoint for wallet creation and monitoring. `ENABLE_PROMOTION_CHECKOUT` defaults to `false`; keep it false until staging verification and custody/refund controls are complete. Set it to true only in an isolated staging environment with test funds after reviewing the wallet-custody implications.
 
@@ -128,7 +128,7 @@ To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`
 - Set tier prices with `/price starter <SOL>`, `/price boost <SOL>`, and `/price premium <SOL>`; set each tier's concurrent live slot cap with `/slots <tier> <count>`.
 - Set `ENABLE_PROMOTION_CHECKOUT=true` only after controlled staging checks. It defaults to false and blocks new orders and queued publishing.
 - Duplicate clicks reuse an existing open order for the same user/token/tier. A user may have at most three open orders at once.
-- Paid posts use a separate sponsored label and are never added to the organic leaderboard. Publishing time begins only when a channel post succeeds. Telegram send timeouts are moved to manual review rather than retried blindly.
+- Paid posts use a separate sponsored label and are never added to the organic leaderboard. Publishing time begins only when a channel post succeeds. Telegram send timeouts are moved to manual review rather than retried blindly. Expired-post edits are persisted as pending and retried until Telegram accepts the edit.
 
 
 
