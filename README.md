@@ -57,7 +57,7 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Group settings, rate limits, buyer/holder analytics, and admin-loss handling.
 - Organic trending data ingestion/scoring and channel publishing.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
-- Automated unit/integration tests and end-to-end deployment verification.
+- Integration tests and end-to-end deployment verification. Unit tests cover the current buy parser, but have not yet been run in CI.
 
 Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
 
@@ -76,7 +76,7 @@ Configure these variables on **both** the Telegram worker and webhook service:
 - `HELIUS_WEBHOOK_SECRET` — a long random secret.
 - `HELIUS_API_KEY` and `HELIUS_WEBHOOK_URL` — enable the bot to create/update one shared Helius webhook automatically. The webhook ID is stored in PostgreSQL. Configure Helius to send it as the `Authorization: Bearer <secret>` header (or `X-Helius-Secret`).
 
-Set the Helius webhook URL to `https://<your-webhook-service-domain>/webhook/helius`, webhook type to **enhanced**, transaction type filter to **SWAP**, and monitor the token mint addresses that are configured in groups. This implementation authenticates the request, checks successful swap events for received tokens, estimates SOL spent from enhanced account balance changes/native transfers, applies each group's minimum-buy threshold, deduplicates signatures, and records per-chat delivery state for retry on Helius redelivery.
+Set `HELIUS_WEBHOOK_URL` to `https://<your-webhook-service-domain>/webhook/helius`. The bot creates an **enhanced** webhook with `SWAP`, `BUY`, and `SELL` transaction types and automatically mirrors active tracked mints on startup, `/track`, and `/stoptrack`. This implementation authenticates the request, checks successful swap events for received tokens, estimates SOL spent from enhanced account balance changes/native transfers, applies each group's minimum-buy threshold, deduplicates signatures, and records per-chat delivery state for retry on Helius redelivery.
 
 Health check: `GET /health`.
 
