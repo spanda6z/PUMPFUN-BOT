@@ -402,6 +402,7 @@ def admin_keyboard() -> InlineKeyboardMarkup:
         [InlineKeyboardButton("📊 Overview", callback_data="admin_overview"),
          InlineKeyboardButton("🧾 Recent orders", callback_data="admin_orders")],
         [InlineKeyboardButton("👥 Groups", callback_data="admin_groups")],
+        [InlineKeyboardButton("⚠️ Manual review", callback_data="admin_review")],
         [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
     ])
 
@@ -451,6 +452,36 @@ async def admin_orders(pool) -> str:
             f"Paid: {int(row['paid_lamports']) / 1_000_000_000:.4f}/"
             f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL\n"
             f"Deposit: <code>{escape(str(row['wallet_address']))}</code>"
+        )
+    return "\n".join(lines)
+
+
+async def admin_review(pool) -> str:
+    orders = await pool.fetch(
+        """SELECT id,mint,status,paid_lamports,amount_lamports
+           FROM orders WHERE status IN ('overpaid','late_payment_review')
+           ORDER BY updated_at DESC LIMIT 10"""
+    )
+    promotions = await pool.fetch(
+        """SELECT p.id,p.mint,p.status,o.user_id
+           FROM promotions p JOIN orders o ON o.id=p.order_id
+           WHERE p.status IN ('payment_review','publish_uncertain')
+           ORDER BY p.updated_at DESC LIMIT 10"""
+    )
+    lines = ["⚠️ <b>Manual review queue</b>"]
+    if not orders and not promotions:
+        return "⚠️ <b>Manual review queue</b>\nNo items need review."
+    for row in orders:
+        lines.append(
+            f"\nOrder <code>{row['id']}</code> · {escape(str(row['status']))}\n"
+            f"CA: <code>{escape(str(row['mint']))}</code>\n"
+            f"Paid: {int(row['paid_lamports']) / 1_000_000_000:.4f}/"
+            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+        )
+    for row in promotions:
+        lines.append(
+            f"\nPromotion <code>{row['id']}</code> · {escape(str(row['status']))}\n"
+            f"CA: <code>{escape(str(row['mint']))}</code> · User: <code>{row['user_id']}</code>"
         )
     return "\n".join(lines)
 
