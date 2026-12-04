@@ -192,6 +192,44 @@ async def _finalized_deposit(
     return delta, tx.get("blockTime")
 
 
+async def verify_finalized_refund(
+    client: httpx.AsyncClient, signature: str, treasury: str,
+    recipient: str, expected_lamports: int,
+) -> int | None:
+    """Verify a finalized SOL transfer from the configured treasury to a recipient.
+
+    Returns the finalized block time. This records a refund already sent by the
+    owner; it does not sign transactions or move customer funds.
+    """
+    if not treasury or treasury == recipient or expected_lamports <= 0:
+        return None
+    tx = await _rpc(client, "getTransaction", [
+        signature,
+        {"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0},
+    ])
+    if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
+        return None
+    message = (tx.get("transaction") or {}).get("message") or {}
+    keys = message.get("accountKeys") or []
+    addresses = [
+        item.get("pubkey") if isinstance(item, dict) else item for item in keys
+    ]
+    try:
+        recipient_index = addresses.index(recipient)
+        treasury_index = addresses.index(treasury)
+        pre = tx["meta"]["preBalances"]
+        post = tx["meta"]["postBalances"]
+        recipient_delta = int(post[recipient_index]) - int(pre[recipient_index])
+        treasury_delta = int(post[treasury_index]) - int(pre[treasury_index])
+    except (ValueError, IndexError, KeyError, TypeError):
+        return None
+    # Require exact recipient credit and a corresponding treasury debit. The
+    # treasury debit may be larger because it can also pay the network fee.
+    if recipient_delta != expected_lamports or treasury_delta > -expected_lamports:
+        return None
+    return tx.get("blockTime")
+
+
 async def reconcile_order(
     pool: asyncpg.Pool, client: httpx.AsyncClient, order: asyncpg.Record,
 ) -> int:
