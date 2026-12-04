@@ -21,7 +21,21 @@ async def _tracked_mints(pool: asyncpg.Pool) -> list[str]:
         "SELECT DISTINCT tracked_mint FROM groups "
         "WHERE is_active=TRUE AND tracked_mint IS NOT NULL ORDER BY tracked_mint"
     )
-    return [str(row["tracked_mint"]) for row in rows]
+    mints = {str(row["tracked_mint"]) for row in rows}
+    # Subscribe to the currently fresh organic candidate set so enhanced
+    # transaction events can provide observed buyer-wallet metrics.
+    try:
+        limit = max(0, min(int(os.getenv("TRENDING_WEBHOOK_MINT_LIMIT", "100")), 500))
+    except ValueError:
+        limit = 100
+    if limit:
+        candidates = await pool.fetch(
+            """SELECT mint FROM trending_snapshots
+               WHERE updated_at > NOW() - INTERVAL '15 minutes'
+               ORDER BY score DESC LIMIT $1""", limit
+        )
+        mints.update(str(row["mint"]) for row in candidates)
+    return sorted(mints)
 
 
 async def _stored_webhook_id(pool: asyncpg.Pool) -> str | None:
