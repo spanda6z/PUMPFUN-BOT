@@ -173,7 +173,7 @@ async def reconcile_order(
                 )
                 # Finalized chain block time decides whether a transfer arrived
                 # before the deadline, even if the next poll runs after expiry.
-                late = current["status"] in ("expired", "late_payment_review") or payment_time > current["expires_at"]
+                late = payment_time > current["expires_at"]
                 payment_status = "late" if late else "confirmed"
                 inserted = await conn.fetchval(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
