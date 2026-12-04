@@ -138,8 +138,8 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
                 "name": token["name"], "symbol": token["symbol"],
             }
             await update.effective_message.reply_text(
-                f"⚠️ This group is already tracking <code>{previous}</code>.\\n"
-                f"Replace it with <b>{token['name']}</b> ({token['symbol']})?",
+                f"⚠️ This group is already tracking <code>{previous}</code>.\n"
+                f"Replace it with <b>{escape(str(token['name']))}</b> ({escape(str(token['symbol']))})?",
                 parse_mode="HTML",
                 reply_markup=InlineKeyboardMarkup([[
                     InlineKeyboardButton("Replace token", callback_data="track_confirm"),
@@ -151,7 +151,7 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             context, chat.id, chat.title or str(chat.id), update.effective_user.id, mint
         )
         await update.effective_message.reply_text(
-            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\\nMint: <code>{mint}</code>",
+            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\nMint: <code>{mint}</code>",
             parse_mode="HTML", disable_web_page_preview=True
         )
         return
@@ -336,25 +336,25 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.effective_message.reply_text("I couldn't find an active Solana trading pair for that address.")
         return
     details = (
-        f"<b>{token['name']} ({token['symbol']})</b>\\n"
-        f"Liquidity USD: {float(token.get('liquidity_usd') or 0):,.0f}\\n"
-        f"Market cap/FDV USD: {float(token.get('market_cap_usd') or 0):,.0f}\\n"
-        f"<a href=\"{token['url']}\">View market pair</a>\\n"
+        f"<b>{token['name']} ({token['symbol']})</b>\n"
+        f"Liquidity USD: {float(token.get('liquidity_usd') or 0):,.0f}\n"
+        f"Market cap/FDV USD: {float(token.get('market_cap_usd') or 0):,.0f}\n"
+        f"<a href=\"{token['url']}\">View market pair</a>\n"
         f"<code>{text}</code>"
     )
     if action == "track":
         await update.effective_message.reply_text(
-            "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\\n\\n" + details,
+            "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
         await update.effective_message.reply_text(
-            "✅ Token found. Paid promotion checkout is not connected yet.\\n\\n" + details,
+            "✅ Token found. Paid promotion checkout is not connected yet.\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True
         )
     else:
         await update.effective_message.reply_text(
-            "Token found. Would you like to track or promote it?\\n\\n" + details,
+            "Token found. Would you like to track or promote it?\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🎯 Track it", callback_data="track"),
@@ -386,7 +386,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             message = await render_trending(context)
         except Exception:
             log.exception("Could not load organic trending from menu")
-            message = "🔥 <b>Organic Pump.fun Trending</b>\\nMarket data is temporarily unavailable."
+            message = "🔥 <b>Organic Pump.fun Trending</b>\nMarket data is temporarily unavailable."
         await query.edit_message_text(
             message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
         )
@@ -414,8 +414,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         context.chat_data.pop("pending_track", None)
         await query.edit_message_text(
-            f"Tracking enabled for <b>{pending['name']}</b> ({pending['symbol']})\\n"
-            f"Mint: <code>{pending['mint']}</code>",
+            f"Tracking enabled for <b>{pending['name']}</b> ({pending['symbol']})\n"
+            f"Mint: <code>{escape(str(pending['mint']))}</code>",
             parse_mode="HTML",
         )
     elif action == "track_cancel":
