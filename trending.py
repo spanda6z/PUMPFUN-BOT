@@ -92,15 +92,24 @@ def normalize_pair(pair: dict[str, Any], mint: str) -> dict[str, Any] | None:
 
 async def discover_pump_mints(client: httpx.AsyncClient, limit: int = DEFAULT_LIMIT) -> list[str]:
     """Read newest Pump.fun coins. These frontend routes are unofficial and may change."""
-    urls = [
-        f"{PUMP_API}/coins/latest",
-        f"{PUMP_API}/coins/king-of-the-hill?includeNsfw=false",
+    # The old /coins/latest route has started returning 404. Prefer the
+    # collection route, then retain older routes as fallbacks.
+    endpoints = [
+        (f"{PUMP_API}/coins", {
+            "limit": min(limit, 100), "offset": 0,
+            "sort": "created_timestamp", "order": "DESC",
+            "includeNsfw": "false",
+        }),
+        (f"{PUMP_API}/coins/latest", {"limit": min(limit, 100), "offset": 0}),
+        (f"{PUMP_API}/coins/king-of-the-hill", {
+            "includeNsfw": "false", "limit": min(limit, 100), "offset": 0,
+        }),
     ]
     found: list[str] = []
     seen: set[str] = set()
-    for url in urls:
+    for url, params in endpoints:
         try:
-            response = await client.get(url, params={"limit": min(limit, 100), "offset": 0})
+            response = await client.get(url, params=params)
             if response.status_code == 404:
                 continue
             response.raise_for_status()
