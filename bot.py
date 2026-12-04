@@ -7,6 +7,7 @@ import re
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
+from helius import sync_helius_webhook, HeliusConfigError
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -113,6 +114,12 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             return
         await save_group(pool, chat.id, chat.title or str(chat.id), update.effective_user.id)
         await set_tracked_token(pool, chat.id, mint)
+        try:
+            await sync_helius_webhook(pool)
+        except HeliusConfigError as exc:
+            log.warning("Helius subscription sync skipped: %s", exc)
+        except Exception:
+            log.exception("Helius subscription sync failed; tracked token remains saved")
         await update.effective_message.reply_text(
             f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\nMint: <code>{mint}</code>",
             parse_mode="HTML", disable_web_page_preview=True
@@ -290,6 +297,12 @@ async def post_init(application: Application) -> None:
     application.bot_data["db"] = pool
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync not configured: %s", exc)
+    except Exception:
+        log.exception("Initial Helius subscription sync failed")
     log.info("Started as @%s; PostgreSQL ready", me.username)
 
 
