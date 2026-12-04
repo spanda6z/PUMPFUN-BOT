@@ -47,14 +47,15 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Async Telegram bot skeleton and DM menu navigation.
 - PostgreSQL connection pool and idempotent SQL migration runner.
 - DexScreener token-pair lookup for Solana mint validation and metadata.
-- Group `/track <mint>`, `/status`, and `/stoptrack` commands with Telegram admin checks.
+- Group `/track <mint>`, `/status`, `/stoptrack`, and `/minbuy <SOL>` commands with Telegram admin checks.
+- Explicit admin confirmation before replacing a group's existing tracked mint.
 - Token-ban check before enabling a tracked mint.
 - GitHub Actions compile/dependency smoke check.
 
 ### Implemented in progress
-- Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication and retryable delivery records.
+- Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries now return HTTP 503 so Helius can redeliver the event; already-sent group alerts remain idempotent.
 - Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
-- Group settings, rate limits, buyer/holder analytics, and admin-loss handling.
+- Additional group settings, rate limits, buyer/holder analytics, and admin-loss handling.
 - Organic trending data ingestion/scoring and channel publishing.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
 - Integration tests and end-to-end deployment verification. Unit tests cover the current buy parser, but have not yet been run in CI.
