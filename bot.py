@@ -751,6 +751,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"The {tier.title()} tier is not configured yet. Please contact support."
             )
             return
+        slots = await pool.fetchval(
+            "SELECT value FROM app_settings WHERE key=$1", f"promo_slots_{tier}"
+        )
+        try:
+            slot_limit = int(slots) if slots is not None else 0
+        except (TypeError, ValueError):
+            slot_limit = 0
+        if slot_limit <= 0:
+            await query.edit_message_text(
+                f"The {tier.title()} promotion tier is currently unavailable. Please contact support."
+            )
+            return
         try:
             price_lamports = int(price * Decimal(1_000_000_000))
             if Decimal(price_lamports) / Decimal(1_000_000_000) != price:
