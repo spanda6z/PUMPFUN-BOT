@@ -81,7 +81,7 @@ async def create_promotion_order(
                 "SELECT pg_advisory_xact_lock(hashtext($1))", f"promo-user:{user_id}"
             )
             existing = await conn.fetchrow(
-                """SELECT id,wallet_address,amount_lamports,duration_hours,expires_at,tier
+                """SELECT id,wallet_address,amount_lamports,paid_lamports,duration_hours,expires_at,tier
                    FROM orders
                    WHERE user_id=$1 AND mint=$2 AND tier=$3
                      AND status IN ('awaiting_payment','underpaid')
@@ -93,8 +93,12 @@ async def create_promotion_order(
                 return {
                     "id": existing["id"],
                     "wallet_address": existing["wallet_address"],
-                    "amount_lamports": int(existing["amount_lamports"]),
-                    "amount_sol": Decimal(int(existing["amount_lamports"])) / Decimal(LAMPORTS_PER_SOL),
+                    "amount_lamports": max(
+                        0, int(existing["amount_lamports"]) - int(existing["paid_lamports"] or 0)
+                    ),
+                    "amount_sol": Decimal(max(
+                        0, int(existing["amount_lamports"]) - int(existing["paid_lamports"] or 0)
+                    )) / Decimal(LAMPORTS_PER_SOL),
                     "duration_hours": int(existing["duration_hours"]),
                     "expires_at": existing["expires_at"],
                     "tier": existing["tier"],
