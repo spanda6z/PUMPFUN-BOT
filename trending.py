@@ -209,6 +209,11 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
             await conn.execute(
                 "DELETE FROM trending_history WHERE snapshot_at < NOW() - INTERVAL '14 days'"
             )
+            # Buyer observations support short-term concentration signals;
+            # retaining them indefinitely would grow the event table without value.
+            await conn.execute(
+                "DELETE FROM trending_trade_events WHERE observed_at < NOW() - INTERVAL '14 days'"
+            )
     return len(accepted)
 
 
