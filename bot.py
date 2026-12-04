@@ -14,7 +14,10 @@ from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
 from helius import sync_helius_webhook, HeliusConfigError
-from payments import (configured_price, create_promotion_order, payment_watch_job,\n                      PaymentConfigurationError, sol_to_lamports, verify_finalized_refund)
+from payments import (
+    configured_price, create_promotion_order, payment_watch_job,
+    PaymentConfigurationError, sol_to_lamports, verify_finalized_refund,
+)
 from promotions import promotion_lifecycle_job
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
@@ -33,7 +36,8 @@ WELCOME = (
     "Welcome to Pumpfun Bot! Track every buy on your token, see what's "
     "trending on Pump.fun, or get your coin promoted."
 )
-CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")\nSIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{80,90}$")
+CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+SIG_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{80,90}$")
 
 HELP_TEXT = (
     "❓ <b>Help</b>\n"
