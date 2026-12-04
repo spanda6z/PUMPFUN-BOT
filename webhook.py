@@ -108,6 +108,33 @@ def _format_amount(value: Decimal) -> str:
     return f"{value:,.4f}".rstrip("0").rstrip(".")
 
 
+async def _allow_group_alert(pool: asyncpg.Pool, signature: str,
+                            chat_id: int, limit_per_minute: int) -> bool:
+    """Serialize group alert admission so concurrent webhook batches respect the cap."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute("SELECT pg_advisory_xact_lock($1)", chat_id)
+            already_counted = await conn.fetchval(
+                "SELECT EXISTS(SELECT 1 FROM alert_rate_events WHERE signature=$1 AND chat_id=$2)",
+                signature, chat_id,
+            )
+            if already_counted:
+                return True  # Helius retry for an already-admitted alert.
+            recent = await conn.fetchval(
+                """SELECT COUNT(*) FROM alert_rate_events
+                   WHERE chat_id=$1 AND created_at > NOW() - INTERVAL '1 minute'""",
+                chat_id,
+            )
+            if recent >= max(0, limit_per_minute):
+                return False
+            await conn.execute(
+                """INSERT INTO alert_rate_events(signature,chat_id)
+                   VALUES($1,$2) ON CONFLICT(signature,chat_id) DO NOTHING""",
+                signature, chat_id,
+            )
+            return True
+
+
 async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
                           details: dict[str, Any], title: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
@@ -188,6 +215,12 @@ async def process_transaction(tx: dict[str, Any]) -> int:
             if details["sol_amount"] < Decimal(str(group["min_buy_sol"])):
                 continue
             chat_id = group["chat_id"]
+            admitted = await _allow_group_alert(
+                _pool, signature, chat_id, int(group["max_alerts_per_minute"])
+            )
+            if not admitted:
+                log.warning("Buy alert rate limit reached for group %s", chat_id)
+                continue
             await _pool.execute(
                 """INSERT INTO buy_alert_deliveries(signature,chat_id)
                    VALUES($1,$2) ON CONFLICT(signature,chat_id) DO NOTHING""",
