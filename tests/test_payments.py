@@ -3,7 +3,8 @@ from decimal import Decimal
 import asyncio
 import pytest
 
-from payments import sol_to_lamports, _finalized_deposit, _wallet_cipher
+from payments import sol_to_lamports, _finalized_deposit, _wallet_cipher, classify_payment
+from datetime import datetime, timedelta, timezone
 from cryptography.fernet import Fernet
 from solders.keypair import Keypair
 
@@ -77,3 +78,14 @@ def test_solders_keypair_secret_bytes_encrypt_and_decrypt(monkeypatch):
     secret = keypair.to_bytes()
     assert len(secret) == 64
     assert cipher.decrypt(cipher.encrypt(secret)) == secret
+
+
+def test_payment_status_classification_handles_deadline_and_amount():
+    expiry = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+    before = expiry - timedelta(minutes=1)
+    after = expiry + timedelta(minutes=1)
+    assert classify_payment(50, 100, before, expiry, now=before) == "underpaid"
+    assert classify_payment(50, 100, before, expiry, now=after) == "expired"
+    assert classify_payment(100, 100, before, expiry, now=after) == "paid"
+    assert classify_payment(150, 100, before, expiry, now=before) == "overpaid"
+    assert classify_payment(100, 100, after, expiry, now=after) == "late"
