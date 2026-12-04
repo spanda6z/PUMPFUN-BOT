@@ -1,0 +1,52 @@
+from trending import normalize_pair, organic_score
+
+
+def sample_pair():
+    return {
+        "chainId": "solana",
+        "baseToken": {"address": "mintA", "name": "Alpha", "symbol": "ALP"},
+        "quoteToken": {"address": "sol", "name": "Solana", "symbol": "SOL"},
+        "priceUsd": "0.01",
+        "marketCap": 100000,
+        "liquidity": {"usd": 12000},
+        "volume": {"m5": 500, "h1": 5000, "h24": 20000},
+        "txns": {
+            "m5": {"buys": 20, "sells": 5},
+            "h1": {"buys": 100, "sells": 50},
+        },
+        "priceChange": {"h1": 12.5},
+        "pairCreatedAt": 1760000000000,
+        "url": "https://dexscreener.com/solana/example",
+    }
+
+
+def test_normalizes_solana_pair_and_computes_activity_score():
+    row = normalize_pair(sample_pair(), "mintA")
+    assert row is not None
+    assert row["mint"] == "mintA"
+    assert row["symbol"] == "ALP"
+    assert row["volume_1h"] == 5000
+    assert row["buys_5m"] == 20
+    assert row["score"] == organic_score(sample_pair())
+
+
+def test_rejects_non_solana_pair():
+    pair = sample_pair()
+    pair["chainId"] = "ethereum"
+    assert normalize_pair(pair, "mintA") is None
+
+
+def test_score_ignores_paid_promotion_fields():
+    pair = sample_pair()
+    baseline = organic_score(pair)
+    pair["boosts"] = {"active": 100000}
+    pair["paidPromotion"] = True
+    pair["orders"] = [{"type": "tokenAd", "status": "approved"}]
+    assert organic_score(pair) == baseline
+
+
+def test_score_increases_with_real_market_activity():
+    pair = sample_pair()
+    baseline = organic_score(pair)
+    pair["volume"]["h1"] = 50000
+    assert organic_score(pair) > baseline
