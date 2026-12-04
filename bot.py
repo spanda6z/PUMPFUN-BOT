@@ -15,6 +15,7 @@ from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
 from helius import sync_helius_webhook, HeliusConfigError
 from payments import configured_price, create_promotion_order, payment_watch_job, PaymentConfigurationError
+from promotions import promotion_lifecycle_job
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -893,6 +894,10 @@ async def post_init(application: Application) -> None:
         )
         application.job_queue.run_repeating(
             payment_watch_job, interval=15, first=15, name="promotion-payment-watch"
+        )
+        application.job_queue.run_repeating(
+            promotion_lifecycle_job, interval=30, first=30,
+            name="paid-promotion-lifecycle"
         )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
