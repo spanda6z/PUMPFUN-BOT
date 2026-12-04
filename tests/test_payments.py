@@ -3,7 +3,7 @@ from decimal import Decimal
 import asyncio
 import pytest
 
-from payments import sol_to_lamports, _finalized_deposit, _wallet_cipher, classify_payment
+from payments import (sol_to_lamports, _finalized_deposit, _wallet_cipher, classify_payment, verify_finalized_refund)
 from datetime import datetime, timedelta, timezone
 from cryptography.fernet import Fernet
 from solders.keypair import Keypair
@@ -89,3 +89,48 @@ def test_payment_status_classification_handles_deadline_and_amount():
     assert classify_payment(100, 100, before, expiry, now=after) == "paid"
     assert classify_payment(150, 100, before, expiry, now=before) == "overpaid"
     assert classify_payment(100, 100, after, expiry, now=after) == "late"
+
+
+
+def test_verified_refund_requires_exact_recipient_credit_and_treasury_debit(monkeypatch):
+    monkeypatch.setenv("SOLANA_RPC_URL", "https://rpc.example.invalid")
+
+    class Response:
+        def __init__(self, payload):
+            self.payload = payload
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"result": self.payload}
+
+    class Client:
+        def __init__(self, payload):
+            self.payload = payload
+        async def post(self, *args, **kwargs):
+            return Response(self.payload)
+
+    valid = {
+        "transaction": {"message": {"accountKeys": [
+            {"pubkey": "treasury"}, {"pubkey": "recipient"}
+        ]}},
+        "meta": {"err": None, "preBalances": [2_000_000_000, 0],
+                 "postBalances": [999_995_000, 1_000_000_000]},
+        "blockTime": 1_800_000_000,
+    }
+    assert asyncio.run(verify_finalized_refund(
+        Client(valid), "sig", "treasury", "recipient", 1_000_000_000
+    )) == 1_800_000_000
+
+    wrong_recipient_amount = {
+        **valid, "meta": {**valid["meta"], "postBalances": [999_995_000, 999_999_999]}
+    }
+    assert asyncio.run(verify_finalized_refund(
+        Client(wrong_recipient_amount), "sig", "treasury", "recipient", 1_000_000_000
+    )) is None
+
+    wrong_treasury = {
+        **valid, "meta": {**valid["meta"], "postBalances": [2_000_000_000, 1_000_000_000]}
+    }
+    assert asyncio.run(verify_finalized_refund(
+        Client(wrong_treasury), "sig", "treasury", "recipient", 1_000_000_000
+    )) is None
