@@ -463,8 +463,9 @@ async def admin_review(pool) -> str:
                    WHERE p.order_id=o.id AND p.status='late') AS late_payments
            FROM orders o
            WHERE o.status IN ('overpaid','late_payment_review')
+              OR (o.status='expired' AND o.paid_lamports > 0)
               OR EXISTS(SELECT 1 FROM payments p WHERE p.order_id=o.id AND p.status='late')
-           ORDER BY o.updated_at DESC LIMIT 10"""
+           ORDER BY o.updated_at DESC LIMIT 20"""
     )
     promotions = await pool.fetch(
         """SELECT p.id,p.mint,p.status,o.user_id
@@ -489,6 +490,62 @@ async def admin_review(pool) -> str:
             f"CA: <code>{escape(str(row['mint']))}</code> · User: <code>{row['user_id']}</code>"
         )
     return "\n".join(lines)
+
+
+async def order_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Owner-only read-only order inspection, including every recorded chain signature."""
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 1:
+        await update.effective_message.reply_text("Usage: /order <order UUID>")
+        return
+    try:
+        order_id = str(UUID(context.args[0]))
+    except ValueError:
+        await update.effective_message.reply_text("Enter a valid order UUID.")
+        return
+    pool = context.application.bot_data["db"]
+    order = await pool.fetchrow(
+        """SELECT id,user_id,mint,tier,duration_hours,status,amount_lamports,
+                  paid_lamports,wallet_address,expires_at,created_at
+           FROM orders WHERE id=$1""",
+        order_id,
+    )
+    if not order:
+        await update.effective_message.reply_text("Order not found.")
+        return
+    payments = await pool.fetch(
+        """SELECT signature,lamports,status,block_time
+           FROM payments WHERE order_id=$1 ORDER BY observed_at ASC LIMIT 30""",
+        order["id"],
+    )
+    due = int(order["amount_lamports"]) / 1_000_000_000
+    paid = int(order["paid_lamports"] or 0) / 1_000_000_000
+    lines = [
+        "🧾 <b>Order inspection</b>",
+        f"ID: <code>{order['id']}</code>",
+        f"User: <code>{order['user_id']}</code>",
+        f"Mint: <code>{escape(str(order['mint']))}</code>",
+        f"Tier: {escape(str(order['tier']))} · {order['duration_hours']}h",
+        f"Status: <b>{escape(str(order['status']))}</b>",
+        f"Received: {paid:.9f}/{due:.9f} SOL",
+        f"Deposit wallet: <code>{escape(str(order['wallet_address']))}</code>",
+        f"Deadline: {order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}",
+        "\n<b>Recorded transfers</b>",
+    ]
+    for payment in payments:
+        signature = str(payment["signature"])
+        amount = int(payment["lamports"]) / 1_000_000_000
+        lines.append(
+            f"\n{amount:.9f} SOL · {escape(str(payment['status']))}\n"
+            f'<a href="https://solscan.io/tx/{escape(signature, quote=True)}">View transaction</a>'
+        )
+    if not payments:
+        lines.append("\nNo transfers recorded.")
+    await update.effective_message.reply_text(
+        "\n".join(lines), parse_mode="HTML", disable_web_page_preview=True
+    )
 
 
 async def admin_groups(pool) -> str:
@@ -1066,6 +1123,7 @@ def main() -> None:
     app.add_handler(CommandHandler("mypromos", mypromos_command))
     app.add_handler(CommandHandler("support", support_command))
     app.add_handler(CommandHandler("admin", admin_command))
+    app.add_handler(CommandHandler("order", order_command))
     app.add_handler(CommandHandler("price", price_command))
     app.add_handler(CommandHandler("slots", slots_command))
     app.add_handler(CommandHandler("ban", ban_command))
