@@ -211,25 +211,40 @@ async def promotion_lifecycle_job(context) -> None:
             )
 
         expired = await pool.fetch(
-            """UPDATE promotions p SET status='expired',updated_at=NOW()
+            """UPDATE promotions p SET status='expired',expiry_edit_pending=TRUE,updated_at=NOW()
                FROM orders o
                WHERE o.id=p.order_id AND p.status='live' AND p.ends_at <= NOW()
-               RETURNING p.id,p.channel_message_id,o.user_id,p.mint"""
+               RETURNING p.id,o.user_id,p.mint"""
         )
         for row in expired:
-            if channel_id and row["channel_message_id"]:
-                try:
-                    await context.bot.edit_message_text(
-                        chat_id=channel_id, message_id=row["channel_message_id"],
-                        text="⚪ <b>SPONSORED PROMOTION ENDED</b>\nThis paid placement has expired.",
-                        parse_mode="HTML", reply_markup=None, disable_web_page_preview=True,
-                    )
-                except Exception:
-                    log.exception("Could not mark expired promotion %s in channel", row["id"])
             await _notify_user(
                 context.bot, row["user_id"],
                 f"Your sponsored promotion for <code>{escape(str(row['mint']))}</code> has ended.",
             )
+
+        # Telegram edits are retried until acknowledged by the API. Editing the
+        # same message to the same text is idempotent after a process crash.
+        pending_expiry_edits = await pool.fetch(
+            """SELECT id,channel_message_id FROM promotions
+               WHERE status='expired' AND expiry_edit_pending=TRUE
+               ORDER BY updated_at ASC LIMIT 50"""
+        )
+        for row in pending_expiry_edits:
+            if not channel_id or not row["channel_message_id"]:
+                continue
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=channel_id, message_id=row["channel_message_id"],
+                    text="⚪ <b>SPONSORED PROMOTION ENDED</b>\nThis paid placement has expired.",
+                    parse_mode="HTML", reply_markup=None, disable_web_page_preview=True,
+                )
+                await pool.execute(
+                    """UPDATE promotions SET expiry_edit_pending=FALSE,updated_at=NOW()
+                       WHERE id=$1 AND status='expired'""",
+                    row["id"],
+                )
+            except Exception:
+                log.exception("Could not mark expired promotion %s in channel; will retry", row["id"])
 
         if channel_id and os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
             for tier in TIERS:
