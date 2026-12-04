@@ -294,7 +294,7 @@ async def payment_watch_job(context) -> None:
                     AND (payment_checked_at IS NULL
                          OR payment_checked_at < NOW()-INTERVAL '5 minutes'))
                  )
-               ORDER BY created_at ASC LIMIT 100"""
+               ORDER BY payment_checked_at ASC NULLS FIRST,created_at ASC LIMIT 100"""
         )
         for order in orders:
             try:
