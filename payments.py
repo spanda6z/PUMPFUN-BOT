@@ -167,10 +167,13 @@ async def reconcile_order(
                 )
                 if not current:
                     continue
-                late = (
-                    current["status"] == "expired"
-                    or datetime.now(timezone.utc) > current["expires_at"]
+                payment_time = (
+                    datetime.fromtimestamp(block_time, timezone.utc)
+                    if block_time is not None else datetime.now(timezone.utc)
                 )
+                # Finalized chain block time decides whether a transfer arrived
+                # before the deadline, even if the next poll runs after expiry.
+                late = payment_time > current["expires_at"]
                 payment_status = "late" if late else "confirmed"
                 await conn.execute(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
@@ -193,12 +196,13 @@ async def reconcile_order(
                     current["id"], total, new_status,
                 )
                 if new_status in ("paid", "overpaid"):
+                    promotion_status = "queued" if new_status == "paid" else "payment_review"
                     await conn.execute(
                         """INSERT INTO promotions(id,order_id,mint,tier,starts_at,ends_at,status)
-                           VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),'queued')
+                           VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),$6)
                            ON CONFLICT(order_id) DO NOTHING""",
                         uuid4(), current["id"], current["mint"], current["tier"],
-                        current["duration_hours"],
+                        current["duration_hours"], promotion_status,
                     )
                 added += 1
     return added
