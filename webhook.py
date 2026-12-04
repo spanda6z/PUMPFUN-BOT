@@ -146,14 +146,34 @@ async def process_transaction(tx: dict[str, Any]) -> int:
     alerts = 0
     delivery_failures = 0
     for mint in mints:
+        details = _buy_details(tx, mint)
+        if not details:
+            continue
+
+        # Capture observed buyers only for mints currently in the organic
+        # candidate set. These are enhanced-webhook observations, not a claim
+        # of complete chain-wide coverage.
+        is_trending = await _pool.fetchval(
+            """SELECT EXISTS(
+                 SELECT 1 FROM trending_snapshots
+                 WHERE mint=$1 AND updated_at > NOW() - INTERVAL '15 minutes'
+               )""", mint
+        )
+        if is_trending:
+            await _pool.execute(
+                """INSERT INTO trending_trade_events
+                   (signature,mint,buyer,sol_amount,token_amount)
+                   VALUES($1,$2,$3,$4,$5)
+                   ON CONFLICT(signature,mint) DO NOTHING""",
+                signature, mint, details["buyer"], details["sol_amount"],
+                details["token_amount"],
+            )
+
         groups = await _pool.fetch(
             """SELECT chat_id,title,min_buy_sol FROM groups
                WHERE is_active=TRUE AND tracked_mint=$1""", mint
         )
         if not groups:
-            continue
-        details = _buy_details(tx, mint)
-        if not details:
             continue
         await _pool.execute(
             """INSERT INTO seen_transactions
