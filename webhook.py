@@ -85,16 +85,8 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
         fee = int(tx.get("fee") or 0) if buyer == tx.get("feePayer") else 0
         lamports_out = max(0, -delta - fee)
 
-    # Some enhanced swap parsers omit accountData deltas. Fall back to
-    # explicit native transfers originating from the buyer.
-    if not lamports_out:
-        native_out = sum(
-            int(item.get("amount") or 0)
-            for item in (tx.get("nativeTransfers") or [])
-            if item.get("fromUserAccount") == buyer
-        )
-        lamports_out = native_out
-
+    # Do not infer trade spend from generic nativeTransfers: rent, tips,
+    # and unrelated SOL transfers can otherwise be misreported as a buy.
     token_amount = sum(
         Decimal(str(item.get("tokenAmount") or 0)) for item in received
     )
