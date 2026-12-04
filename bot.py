@@ -757,8 +757,29 @@ async def on_group_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -
                        max_alerts_per_minute=EXCLUDED.max_alerts_per_minute""",
                 old_id, new_id
             )
-            await conn.execute("UPDATE buy_alert_deliveries SET chat_id=$2 WHERE chat_id=$1", old_id, new_id)
-            await conn.execute("UPDATE alert_rate_events SET chat_id=$2 WHERE chat_id=$1", old_id, new_id)
+            await conn.execute(
+                """INSERT INTO buy_alert_deliveries
+                       (signature,chat_id,status,attempts,last_error,sent_at,created_at,updated_at)
+                   SELECT signature,$2,status,attempts,last_error,sent_at,created_at,updated_at
+                   FROM buy_alert_deliveries WHERE chat_id=$1
+                   ON CONFLICT(signature,chat_id) DO UPDATE SET
+                       status=CASE WHEN buy_alert_deliveries.status='sent'
+                                         OR EXCLUDED.status='sent'
+                                   THEN 'sent' ELSE EXCLUDED.status END,
+                       attempts=GREATEST(buy_alert_deliveries.attempts,EXCLUDED.attempts),
+                       last_error=COALESCE(EXCLUDED.last_error,buy_alert_deliveries.last_error),
+                       sent_at=COALESCE(buy_alert_deliveries.sent_at,EXCLUDED.sent_at),
+                       updated_at=GREATEST(buy_alert_deliveries.updated_at,EXCLUDED.updated_at)""",
+                old_id, new_id
+            )
+            await conn.execute(
+                """INSERT INTO alert_rate_events(signature,chat_id,created_at)
+                   SELECT signature,$2,created_at FROM alert_rate_events WHERE chat_id=$1
+                   ON CONFLICT(signature,chat_id) DO NOTHING""",
+                old_id, new_id
+            )
+            await conn.execute("DELETE FROM buy_alert_deliveries WHERE chat_id=$1", old_id)
+            await conn.execute("DELETE FROM alert_rate_events WHERE chat_id=$1", old_id)
             await conn.execute("DELETE FROM groups WHERE chat_id=$1", old_id)
     try:
         await sync_helius_webhook(pool)
