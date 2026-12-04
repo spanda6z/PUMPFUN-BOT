@@ -1,0 +1,230 @@
+"""Promotion order wallet generation and finalized Solana payment reconciliation.
+
+Customer deposit keys are encrypted at rest with WALLET_ENCRYPTION_KEY.
+This module intentionally does not sign, sweep, or spend customer funds.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+from datetime import datetime, timezone
+from decimal import Decimal
+from uuid import uuid4
+
+import asyncpg
+import httpx
+from cryptography.fernet import Fernet
+from solders.keypair import Keypair
+
+log = logging.getLogger(__name__)
+LAMPORTS_PER_SOL = 1_000_000_000
+TIER_DURATIONS = {"starter": 6, "boost": 12, "premium": 24}
+
+
+class PaymentConfigurationError(RuntimeError):
+    pass
+
+
+def _wallet_cipher() -> Fernet:
+    key = os.getenv("WALLET_ENCRYPTION_KEY", "").strip()
+    if not key:
+        raise PaymentConfigurationError("WALLET_ENCRYPTION_KEY is not configured")
+    try:
+        return Fernet(key.encode())
+    except Exception as exc:
+        raise PaymentConfigurationError("WALLET_ENCRYPTION_KEY is invalid") from exc
+
+
+def sol_to_lamports(amount: Decimal) -> int:
+    if not amount.is_finite() or amount <= 0:
+        raise ValueError("Payment amount must be positive")
+    lamports = amount * LAMPORTS_PER_SOL
+    if lamports != lamports.to_integral_value():
+        raise ValueError("Payment amount has sub-lamport precision")
+    return int(lamports)
+
+
+async def configured_price(pool: asyncpg.Pool, tier: str) -> Decimal | None:
+    if tier not in TIER_DURATIONS:
+        raise ValueError("Unknown promotion tier")
+    value = await pool.fetchval("SELECT value FROM app_settings WHERE key=$1", f"promo_price_{tier}")
+    if value is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+        if not amount.is_finite() or amount <= 0:
+            return None
+        return amount
+    except Exception:
+        log.exception("Invalid configured promotion price for %s", tier)
+        return None
+
+
+async def create_promotion_order(
+    pool: asyncpg.Pool, user_id: int, mint: str, tier: str,
+    price_lamports: int, *, lifetime_minutes: int = 30,
+) -> dict:
+    if tier not in TIER_DURATIONS:
+        raise ValueError("Unknown promotion tier")
+    if price_lamports <= 0 or lifetime_minutes < 1 or lifetime_minutes > 120:
+        raise ValueError("Invalid order amount or lifetime")
+    cipher = _wallet_cipher()
+    keypair = Keypair()
+    address = str(keypair.pubkey())
+    encrypted_secret = cipher.encrypt(keypair.to_bytes()).decode("ascii")
+    order_id = uuid4()
+    duration = TIER_DURATIONS[tier]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            # Serialize capacity reservation/order creation by tier.
+            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"promo-order:{tier}")
+            await conn.execute(
+                """INSERT INTO orders
+                   (id,user_id,mint,tier,duration_hours,amount_lamports,wallet_address,
+                    encrypted_secret,status,expires_at)
+                   VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_payment',
+                          NOW() + ($9::int * INTERVAL '1 minute'))""",
+                order_id, user_id, mint, tier, duration, price_lamports,
+                address, encrypted_secret, lifetime_minutes,
+            )
+            expiry = await conn.fetchval("SELECT expires_at FROM orders WHERE id=$1", order_id)
+    return {
+        "id": order_id,
+        "wallet_address": address,
+        "amount_lamports": price_lamports,
+        "amount_sol": Decimal(price_lamports) / Decimal(LAMPORTS_PER_SOL),
+        "duration_hours": duration,
+        "expires_at": expiry,
+        "tier": tier,
+    }
+
+
+async def _rpc(client: httpx.AsyncClient, method: str, params: list) -> dict:
+    endpoint = os.getenv("SOLANA_RPC_URL", "").strip()
+    if not endpoint:
+        raise PaymentConfigurationError("SOLANA_RPC_URL is not configured")
+    response = await client.post(
+        endpoint,
+        json={"jsonrpc": "2.0", "id": "pumpfun-payment-watch", "method": method, "params": params},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    if payload.get("error"):
+        raise RuntimeError(f"Solana RPC {method} failed: {payload['error']}")
+    return payload.get("result")
+
+
+async def _finalized_deposit(
+    client: httpx.AsyncClient, signature: str, wallet: str,
+) -> tuple[int, int | None] | None:
+    tx = await _rpc(client, "getTransaction", [
+        signature,
+        {"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0},
+    ])
+    if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
+        return None
+    message = (tx.get("transaction") or {}).get("message") or {}
+    keys = message.get("accountKeys") or []
+    addresses = [
+        item.get("pubkey") if isinstance(item, dict) else item for item in keys
+    ]
+    try:
+        index = addresses.index(wallet)
+        pre = int((tx.get("meta").get("preBalances") or [])[index])
+        post = int((tx.get("meta").get("postBalances") or [])[index])
+    except (ValueError, IndexError, TypeError):
+        return None
+    delta = post - pre
+    if delta <= 0:
+        return None
+    return delta, tx.get("blockTime")
+
+
+async def reconcile_order(
+    pool: asyncpg.Pool, client: httpx.AsyncClient, order: asyncpg.Record,
+) -> int:
+    """Record finalized deposits idempotently and advance the order state."""
+    signatures = await _rpc(client, "getSignaturesForAddress", [
+        order["wallet_address"], {"limit": 25, "commitment": "finalized"},
+    ])
+    added = 0
+    for item in signatures or []:
+        signature = item.get("signature")
+        if not signature or item.get("err") is not None:
+            continue
+        exists = await pool.fetchval("SELECT 1 FROM payments WHERE signature=$1", signature)
+        if exists:
+            continue
+        deposit = await _finalized_deposit(client, signature, order["wallet_address"])
+        if not deposit:
+            continue
+        lamports, block_time = deposit
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                current = await conn.fetchrow(
+                    "SELECT * FROM orders WHERE id=$1 FOR UPDATE", order["id"]
+                )
+                if not current:
+                    continue
+                late = (
+                    current["status"] == "expired"
+                    or datetime.now(timezone.utc) > current["expires_at"]
+                )
+                payment_status = "late" if late else "confirmed"
+                await conn.execute(
+                    """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
+                       VALUES($1,$2,$3,$4,$5::jsonb,$6)
+                       ON CONFLICT(signature) DO NOTHING""",
+                    signature, current["id"], lamports, payment_status,
+                    json.dumps({"destination_delta_lamports": lamports}), block_time,
+                )
+                if late:
+                    added += 1
+                    continue
+                total = int(current["paid_lamports"]) + lamports
+                expected = int(current["amount_lamports"])
+                new_status = "underpaid" if total < expected else ("paid" if total == expected else "overpaid")
+                await conn.execute(
+                    """UPDATE orders SET paid_lamports=$2,status=$3,
+                       confirmed_at=CASE WHEN $3 IN ('paid','overpaid')
+                                         THEN COALESCE(confirmed_at,NOW()) ELSE confirmed_at END
+                       WHERE id=$1""",
+                    current["id"], total, new_status,
+                )
+                if new_status in ("paid", "overpaid"):
+                    await conn.execute(
+                        """INSERT INTO promotions(id,order_id,mint,tier,starts_at,ends_at,status)
+                           VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),'queued')
+                           ON CONFLICT(order_id) DO NOTHING""",
+                        uuid4(), current["id"], current["mint"], current["tier"],
+                        current["duration_hours"],
+                    )
+                added += 1
+    return added
+
+
+async def payment_watch_job(context) -> None:
+    pool = context.application.bot_data.get("db")
+    client = context.application.bot_data.get("payment_http")
+    if not pool or not client or not os.getenv("SOLANA_RPC_URL"):
+        return
+    try:
+        # Expire unpaid/part-paid orders; retain them briefly to classify late deposits.
+        await pool.execute(
+            """UPDATE orders SET status='expired'
+               WHERE status IN ('awaiting_payment','underpaid') AND expires_at < NOW()"""
+        )
+        orders = await pool.fetch(
+            """SELECT * FROM orders
+               WHERE status IN ('awaiting_payment','underpaid','expired')
+                 AND expires_at > NOW() - INTERVAL '24 hours'
+               ORDER BY created_at ASC LIMIT 100"""
+        )
+        for order in orders:
+            try:
+                await reconcile_order(pool, client, order)
+            except Exception:
+                log.exception("Payment reconciliation failed for order %s", order["id"])
+    except Exception:
+        log.exception("Payment watcher job failed")
