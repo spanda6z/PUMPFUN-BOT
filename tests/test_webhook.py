@@ -65,11 +65,10 @@ def test_uses_native_transfer_fallback():
     assert result["sol_amount"] == Decimal("0.25")
 
 
-import pytest
+import asyncio
 
 
-@pytest.mark.asyncio
-async def test_process_transaction_records_observed_trending_buyer(monkeypatch):
+def test_process_transaction_records_observed_trending_buyer(monkeypatch):
     import webhook
 
     class FakePool:
@@ -98,5 +97,5 @@ async def test_process_transaction_records_observed_trending_buyer(monkeypatch):
         "accountData": [{"account": "buyer", "nativeBalanceChange": -100005000}],
         "tokenTransfers": [{"mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 12}],
     }
-    assert await webhook.process_transaction(tx) == 0
+    assert asyncio.run(webhook.process_transaction(tx)) == 0
     assert any("INSERT INTO trending_trade_events" in query for query, _ in pool.executed)
