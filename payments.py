@@ -175,13 +175,16 @@ async def reconcile_order(
                 # before the deadline, even if the next poll runs after expiry.
                 late = payment_time > current["expires_at"]
                 payment_status = "late" if late else "confirmed"
-                await conn.execute(
+                inserted = await conn.fetchval(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
                        VALUES($1,$2,$3,$4,$5::jsonb,$6)
-                       ON CONFLICT(signature) DO NOTHING""",
+                       ON CONFLICT(signature) DO NOTHING
+                       RETURNING TRUE""",
                     signature, current["id"], lamports, payment_status,
                     json.dumps({"destination_delta_lamports": lamports}), block_time,
                 )
+                if not inserted:
+                    continue
                 if late:
                     added += 1
                     continue
