@@ -4,7 +4,7 @@ Async Python Telegram bot for Solana buy tracking, organic Pump.fun trending, an
 
 ## Current milestone
 
-The `main` branch contains Stage 1: Telegram DM menu and navigation. This branch (`build/full-stack`) adds deployment scaffolding, environment templates, dependencies for PostgreSQL/Solana/Helius/webhooks, and an initial relational schema. These foundations are not a claim that all production features are complete.
+The `main` branch currently contains the merged WIP full-stack implementation from `build/full-stack`. The project has a Telegram bot, PostgreSQL migrations, group buy-alert webhook, and an initial organic trending collector with observed buyer-wallet metrics. Paid promotion checkout, custody, settlement, owner operations, and production validation remain incomplete. Do not treat the merge as a production release.
 
 ## Local setup
 
@@ -27,14 +27,14 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## Remaining implementation and verification
 
-1. Group tracker: admin authorization, one tracked mint per group, replacement confirmation, Helius swap parser, duplicate protection, minimum-buy/rate limits, settings and group migration handling.
-2. Organic trending: Pump.fun candidate discovery, DexScreener market-data enrichment, liquidity/age/activity scoring, and a separate DM leaderboard. Paid boosts, profiles, ads, and promotion orders are excluded from the score.
-3. Paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
-4. Owner admin panel, audit trail, analytics and automated tests.
+1. Complete group tracker hardening: rate limits, per-group settings, group migration handling, bot-admin-loss pause behavior, and real Pump.fun transaction validation.
+2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
+3. Implement paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
+4. Build owner admin panel, audit trail, operational analytics, and end-to-end tests.
 
 ## When to use Railway
 
-**Wait until the application has a runnable entrypoint, migrations, and passing tests.** Then create a Railway project with two services (Telegram worker and public webhook API) plus Railway PostgreSQL. Set variables from `.env.example` in Railway Variables, attach the database, deploy to staging, and test with a private group and Solana devnet before mainnet payments. The current bot uses Telegram polling; a Helius webhook must run as a separate ASGI service once implemented. Do not configure a live Helius webhook or accept customer payments against Stage 1.
+**Wait until the application has a runnable entrypoint, migrations, and passing tests.** Then create a Railway project with two services (Telegram worker and public webhook API) plus Railway PostgreSQL. Set variables from `.env.example` in Railway Variables, attach the database, deploy to staging, and test with a private group and Solana devnet before mainnet payments. The current bot uses Telegram polling; a Helius webhook must run as a separate ASGI service once implemented. Do not configure a live Helius webhook or accept customer payments until staging validation is complete.
 
 ## Safety
 
@@ -53,10 +53,11 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - GitHub Actions compile/dependency smoke check.
 
 ### Implemented in progress
-- Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries now return HTTP 503 so Helius can redeliver the event; already-sent group alerts remain idempotent.
+- Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries return HTTP 503 for redelivery; already-sent group alerts remain idempotent.
+- Organic candidate mints are included in a bounded Helius subscription; observed buy events are stored by signature/mint and used to display five-minute distinct buyer-wallet counts and top-wallet concentration. This is partial observation, not complete chain-wide coverage or proof of wash trading.
 - Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
 - Additional group settings, rate limits, buyer/holder analytics, and admin-loss handling.
-- Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, wash-trade detection, holder growth, and channel publishing remain.
+- Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, coordinated-wallet detection, holder growth, and channel publishing remain.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
 - Integration tests and end-to-end deployment verification. Unit tests cover the buy parser and organic score/normalization, but have not yet been run in CI.
 
