@@ -29,7 +29,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 1. Finish group tracker hardening and validate against real Pump.fun transaction fixtures. Group-level alert caps, bot-admin-loss pause/resume, and Telegram group migration handling are now implemented.
 2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
-3. Implement paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
+3. Complete paid promotions: channel slot publishing/expiry, add-ons, treasury sweep, refunds, and owner reconciliation. Initial tier checkout, unique encrypted deposit wallets, finalized SOL payment detection, partial/over/late payment classification, and customer notifications are implemented but gated off by default.
 4. Expand owner operations with full payment reconciliation/refund/sweep controls and end-to-end tests. Basic admin views, price/slot configuration storage, token bans, promotion removal, and audit logging are implemented.
 
 ## When to use Railway
@@ -58,7 +58,7 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
 - Configurable per-group alert caps (`/maxalerts`, 0–120/minute), admin-loss pause/resume, and Telegram supergroup migration handling. `/mypromos` now reads the user’s persisted order/promotion history.
 - Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, coordinated-wallet detection, holder growth, and channel publishing remain.
-- Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
+- Paid promotion checkout foundation: Starter (6h), Boost (12h), Premium (24h), unique per-order Solana deposit wallets, Fernet-encrypted key material, finalized RPC payment reconciliation, idempotent signature recording, 30-minute order windows, partial/over/late payment handling, queued paid promotions, and customer status notifications. Checkout is disabled by default; channel publishing, refunds, and sweeping are not implemented.
 - Integration tests and end-to-end deployment verification. CI unit tests cover parser behavior, rate-limit admission/retry idempotency, HTML escaping, and organic score/normalization; no live Telegram, PostgreSQL, Helius, or chain integration test has been performed.
 
 Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
@@ -108,3 +108,13 @@ Set `OWNER_TELEGRAM_ID` to the numeric Telegram user ID authorized to administer
 - `/promoremove <promotion-uuid>` — mark a promotion removed.
 
 These settings and admin views do not constitute a functioning checkout. No customer deposit wallets are generated, no payments are accepted or reconciled, and no refunds or treasury sweeps are implemented. Do not advertise or accept paid promotions yet.
+
+
+## Paid promotion checkout foundation (not launch-ready)
+
+The bot can create a one-time deposit address per promotion order and encrypt the generated keypair bytes with `WALLET_ENCRYPTION_KEY`. It polls `SOLANA_RPC_URL` for finalized transactions, measures the deposit address balance delta, and records signatures idempotently. Orders support a 30-minute payment window, cumulative partial payments, expired/late payment review, overpayment review, and user notifications. Paid exact-amount orders create a queued promotion; overpaid orders create a promotion in `payment_review` and are not queued.
+
+To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`, and `/price premium 5` (example values only). The bot requires a valid Fernet key and a Solana mainnet RPC endpoint for wallet creation and monitoring. `ENABLE_PROMOTION_CHECKOUT` defaults to `false`; keep it false until staging verification and custody/refund controls are complete. Set it to true only in an isolated staging environment with test funds after reviewing the wallet-custody implications.
+
+**Custody boundary:** deposit private keys are encrypted in PostgreSQL, but automated sweeping, refunds, key rotation, recovery, and treasury settlement are not implemented. Funds sent to generated order addresses can remain stranded. Do not enable mainnet checkout or solicit customer payments until those controls and an independent security review are complete. A finalized RPC response is used as confirmation; no live-chain reconciliation test has been performed yet.
+
