@@ -20,27 +20,33 @@ async def create_pool(database_url: str) -> asyncpg.Pool:
 
 
 async def migrate(pool: asyncpg.Pool) -> None:
+    """Apply migrations once, serializing concurrent bot/webhook startup."""
     migration_dir = Path(__file__).parent / "migrations"
     async with pool.acquire() as conn:
-        await conn.execute("""
-            CREATE TABLE IF NOT EXISTS schema_migrations (
-                filename TEXT PRIMARY KEY,
-                applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-            )
-        """)
-        for path in sorted(migration_dir.glob("*.sql")):
-            applied = await conn.fetchval(
-                "SELECT 1 FROM schema_migrations WHERE filename = $1", path.name
-            )
-            if applied:
-                continue
-            sql = path.read_text(encoding="utf-8")
-            async with conn.transaction():
-                await conn.execute(sql)
-                await conn.execute(
-                    "INSERT INTO schema_migrations(filename) VALUES($1)", path.name
+        # Both Railway services share this database and may boot simultaneously.
+        await conn.execute("SELECT pg_advisory_lock(72419032)")
+        try:
+            await conn.execute("""
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    filename TEXT PRIMARY KEY,
+                    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
                 )
-            log.info("Applied migration %s", path.name)
+            """)
+            for path in sorted(migration_dir.glob("*.sql")):
+                applied = await conn.fetchval(
+                    "SELECT 1 FROM schema_migrations WHERE filename = $1", path.name
+                )
+                if applied:
+                    continue
+                sql = path.read_text(encoding="utf-8")
+                async with conn.transaction():
+                    await conn.execute(sql)
+                    await conn.execute(
+                        "INSERT INTO schema_migrations(filename) VALUES($1)", path.name
+                    )
+                log.info("Applied migration %s", path.name)
+        finally:
+            await conn.execute("SELECT pg_advisory_unlock(72419032)")
 
 
 async def save_group(pool: asyncpg.Pool, chat_id: int, title: str, user_id: int) -> None:
