@@ -3,8 +3,14 @@ from __future__ import annotations
 
 import logging
 import os
+from html import escape
 import re
+from decimal import Decimal, InvalidOperation
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from db import create_pool, migrate, save_group, set_tracked_token, get_group
+from market import lookup_token
+from trending import collect_organic_trending, get_organic_leaderboard
+from helius import sync_helius_webhook, HeliusConfigError
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -26,6 +32,7 @@ HELP_TEXT = (
     "❓ <b>Help</b>\n"
     "/start · main menu\n"
     "/track · track a token in a group\n"
+    "/minbuy · set the minimum buy alert amount (group admins)\n"
     "/trending · see what's trending\n"
     "/promote · buy trending\n"
     "/mypromos · your promotions\n"
@@ -77,9 +84,76 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_menu(update, context)
 
 
+async def enable_group_tracking(
+    context: ContextTypes.DEFAULT_TYPE, chat_id: int, title: str, user_id: int, mint: str
+) -> None:
+    pool = context.application.bot_data["db"]
+    await save_group(pool, chat_id, title, user_id)
+    await set_tracked_token(pool, chat_id, mint)
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync skipped: %s", exc)
+    except Exception:
+        log.exception("Helius subscription sync failed; tracked token remains saved")
+
+
 async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_chat and update.effective_chat.type != "private":
-        await update.effective_message.reply_text("Token tracking will be enabled in the group-tracker stage.")
+    chat = update.effective_chat
+    if chat and chat.type != "private":
+        if not context.args:
+            row = await get_group(context.application.bot_data["db"], chat.id)
+            current = row["tracked_mint"] if row else None
+            await update.effective_message.reply_text(
+                f"Tracked token: <code>{current}</code>" if current else "Usage: /track <Solana token mint>",
+                parse_mode="HTML"
+            )
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await update.effective_message.reply_text("Only group admins can configure token tracking.")
+            return
+        mint = context.args[0].strip()
+        if not CA_RE.fullmatch(mint):
+            await update.effective_message.reply_text("Invalid Solana mint address.")
+            return
+        try:
+            token = await lookup_token(mint)
+        except Exception:
+            log.exception("Token lookup failed")
+            await update.effective_message.reply_text("Token lookup is temporarily unavailable. Try again.")
+            return
+        if not token:
+            await update.effective_message.reply_text("I couldn't find a traded Solana token for that address.")
+            return
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
+            await update.effective_message.reply_text("This token is blocked from tracking.")
+            return
+        row = await get_group(pool, chat.id)
+        previous = row["tracked_mint"] if row else None
+        if previous and previous != mint:
+            context.chat_data["pending_track"] = {
+                "mint": mint, "user_id": update.effective_user.id,
+                "name": token["name"], "symbol": token["symbol"],
+            }
+            await update.effective_message.reply_text(
+                f"⚠️ This group is already tracking <code>{previous}</code>.\\n"
+                f"Replace it with <b>{token['name']}</b> ({token['symbol']})?",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Replace token", callback_data="track_confirm"),
+                    InlineKeyboardButton("Cancel", callback_data="track_cancel"),
+                ]]),
+            )
+            return
+        await enable_group_tracking(
+            context, chat.id, chat.title or str(chat.id), update.effective_user.id, mint
+        )
+        await update.effective_message.reply_text(
+            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\\nMint: <code>{mint}</code>",
+            parse_mode="HTML", disable_web_page_preview=True
+        )
         return
     context.user_data["awaiting_ca"] = "track"
     await update.effective_message.reply_text(
@@ -96,12 +170,133 @@ async def promote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     )
 
 
-async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /stoptrack inside a group.")
+        return
+    member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+    if member.status not in ("administrator", "creator"):
+        await update.effective_message.reply_text("Only group admins can stop tracking.")
+        return
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        "UPDATE groups SET is_active=FALSE,tracked_mint=NULL WHERE chat_id=$1", chat.id
+    )
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync skipped after stop: %s", exc)
+    except Exception:
+        log.exception("Helius subscription sync failed after stop")
+    await update.effective_message.reply_text("Token tracking stopped.")
+
+
+async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /minbuy inside a group.")
+        return
+    member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+    if member.status not in ("administrator", "creator"):
+        await update.effective_message.reply_text("Only group admins can change the minimum buy.")
+        return
+    if len(context.args) != 1:
+        row = await get_group(context.application.bot_data["db"], chat.id)
+        current = row["min_buy_sol"] if row else Decimal("0.1")
+        await update.effective_message.reply_text(f"Current minimum buy: {current} SOL\nUsage: /minbuy 0.25")
+        return
+    try:
+        amount = Decimal(context.args[0])
+    except InvalidOperation:
+        amount = Decimal("-1")
+    if not amount.is_finite() or amount < 0 or amount > 1000:
+        await update.effective_message.reply_text("Enter a valid amount from 0 to 1000 SOL.")
+        return
+    pool = context.application.bot_data["db"]
+    row = await get_group(pool, chat.id)
+    if not row:
+        await update.effective_message.reply_text("Set a tracked token with /track first.")
+        return
+    await pool.execute(
+        "UPDATE groups SET min_buy_sol=$2 WHERE chat_id=$1",
+        chat.id, amount,
+    )
+    await update.effective_message.reply_text(f"Minimum buy alert set to {amount} SOL.")
+
+
+async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /status inside a group.")
+        return
+    row = await get_group(context.application.bot_data["db"], chat.id)
+    if not row or not row["tracked_mint"]:
+        await update.effective_message.reply_text("No token is currently being tracked.")
+        return
     await update.effective_message.reply_text(
-        "🔥 <b>Trending on Pump.fun</b>\nThe organic trending data module is not connected yet.",
-        parse_mode="HTML", reply_markup=back_keyboard()
+        f"Tracked mint: <code>{row['tracked_mint']}</code>", parse_mode="HTML"
     )
 
+
+async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
+    rows = await get_organic_leaderboard(context.application.bot_data["db"], 10)
+    if not rows:
+        return "🔥 <b>Organic Pump.fun Trending</b>\nNo qualifying market data yet. Try again shortly."
+    lines = ["🔥 <b>Organic Pump.fun Trending</b>", "<i>Ranked by market activity; paid placements are excluded.</i>"]
+    for index, row in enumerate(rows, 1):
+        name = escape(str(row["name"] or row["symbol"] or "Unknown"))
+        symbol = escape(str(row["symbol"] or "TOKEN"))
+        volume = float(row["volume_1h"] or 0)
+        liquidity = float(row["liquidity_usd"] or 0)
+        mint = escape(str(row["mint"]))
+        dex_url = row["dex_url"] or ""
+        market_link = (
+            f'<a href="{escape(str(dex_url), quote=True)}">Chart</a> · '
+            if str(dex_url).startswith("https://dexscreener.com/solana/")
+            else ""
+        )
+        lines.append(
+            f"\n<b>{index}. {name} ({symbol})</b>\n"
+            f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\n"
+            f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\n"
+            f"Observed buyer wallets (5m): {row['unique_buyers_5m']} "
+            f"({row['observed_buys_5m']} observed buys)\n"
+            f"Top-wallet share: {float(row['top_buyer_share_5m'] or 0):.0%}\n"
+            f"{market_link}<code>{mint}</code>"
+        )
+    return "\n".join(lines)
+
+
+async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        count = await collect_organic_trending(context.application.bot_data["db"])
+        if count:
+            log.info("Updated %d organic trending token snapshots", count)
+    except Exception:
+        log.exception("Organic trending refresh failed")
+
+
+async def sync_trending_webhook_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await sync_helius_webhook(context.application.bot_data["db"])
+    except HeliusConfigError:
+        # Helius is optional in local development and staging.
+        return
+    except Exception:
+        log.exception("Could not synchronize organic trending webhook addresses")
+
+
+async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await collect_organic_trending(context.application.bot_data["db"])
+        message = await render_trending(context)
+    except Exception:
+        log.exception("Could not load organic trending")
+        message = "🔥 <b>Organic Pump.fun Trending</b>\nMarket data is temporarily unavailable."
+    await update.effective_message.reply_text(
+        message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
+    )
 
 async def mypromos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
@@ -124,31 +319,48 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not update.effective_chat or update.effective_chat.type != "private":
         return
     text = (update.effective_message.text or "").strip()
+    action = context.user_data.get("awaiting_ca")
     if not CA_RE.fullmatch(text):
-        if context.user_data.get("awaiting_ca"):
-            await update.effective_message.reply_text("That doesn't look like a Solana address.")
+        if action:
+            await update.effective_message.reply_text("That doesn't look like a Solana address. Please try again.")
         return
     context.user_data["pending_ca"] = text
-    action = context.user_data.pop("awaiting_ca", None)
+    context.user_data.pop("awaiting_ca", None)
+    try:
+        token = await lookup_token(text)
+    except Exception:
+        log.exception("Token lookup failed")
+        await update.effective_message.reply_text("Token lookup is temporarily unavailable. Please retry.")
+        return
+    if not token:
+        await update.effective_message.reply_text("I couldn't find an active Solana trading pair for that address.")
+        return
+    details = (
+        f"<b>{token['name']} ({token['symbol']})</b>\\n"
+        f"Liquidity USD: {float(token.get('liquidity_usd') or 0):,.0f}\\n"
+        f"Market cap/FDV USD: {float(token.get('market_cap_usd') or 0):,.0f}\\n"
+        f"<a href=\"{token['url']}\">View market pair</a>\\n"
+        f"<code>{text}</code>"
+    )
     if action == "track":
         await update.effective_message.reply_text(
-            "✅ That looks like a Solana address. Coin metadata lookup and eligible-group selection "
-            "will be connected in the tracking stage."
+            "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
         await update.effective_message.reply_text(
-            "✅ Address received. Coin eligibility checks and promotion checkout will be connected "
-            "in the paid-promotions stage."
+            "✅ Token found. Paid promotion checkout is not connected yet.\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True
         )
     else:
         await update.effective_message.reply_text(
-            "I found a Solana address. Would you like to track it or promote it?",
+            "Token found. Would you like to track or promote it?\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🎯 Track it", callback_data="track"),
                 InlineKeyboardButton("💎 Promote it", callback_data="promote"),
-            ]]),
+            ]])
         )
-
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
@@ -169,9 +381,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="HTML", reply_markup=back_keyboard()
         )
     elif action == "trending":
+        try:
+            await collect_organic_trending(context.application.bot_data["db"])
+            message = await render_trending(context)
+        except Exception:
+            log.exception("Could not load organic trending from menu")
+            message = "🔥 <b>Organic Pump.fun Trending</b>\\nMarket data is temporarily unavailable."
         await query.edit_message_text(
-            "🔥 <b>Trending on Pump.fun</b>\nOrganic market data is not connected yet.",
-            parse_mode="HTML", reply_markup=back_keyboard()
+            message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
         )
     elif action == "mypromos":
         await query.edit_message_text(
@@ -182,6 +399,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
             ]),
         )
+    elif action == "track_confirm":
+        chat = update.effective_chat
+        pending = context.chat_data.get("pending_track")
+        if not chat or not pending or pending.get("user_id") != update.effective_user.id:
+            await query.edit_message_text("This replacement request has expired or belongs to another admin.")
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.edit_message_text("Only group admins can replace the tracked token.")
+            return
+        await enable_group_tracking(
+            context, chat.id, chat.title or str(chat.id), update.effective_user.id, pending["mint"]
+        )
+        context.chat_data.pop("pending_track", None)
+        await query.edit_message_text(
+            f"Tracking enabled for <b>{pending['name']}</b> ({pending['symbol']})\\n"
+            f"Mint: <code>{pending['mint']}</code>",
+            parse_mode="HTML",
+        )
+    elif action == "track_cancel":
+        pending = context.chat_data.get("pending_track")
+        if pending and pending.get("user_id") == update.effective_user.id:
+            context.chat_data.pop("pending_track", None)
+        await query.edit_message_text("Token replacement cancelled.")
     elif action == "help":
         await query.edit_message_text(HELP_TEXT, parse_mode="HTML", reply_markup=back_keyboard())
 
@@ -199,18 +440,47 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def post_init(application: Application) -> None:
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is required")
+    pool = await create_pool(database_url)
+    await migrate(pool)
+    application.bot_data["db"] = pool
+    if application.job_queue:
+        application.job_queue.run_repeating(
+            refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
+        )
+        application.job_queue.run_repeating(
+            sync_trending_webhook_job, interval=300, first=30,
+            name="trending-webhook-sync"
+        )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
-    log.info("Started as @%s", me.username)
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync not configured: %s", exc)
+    except Exception:
+        log.exception("Initial Helius subscription sync failed")
+    log.info("Started as @%s; PostgreSQL ready", me.username)
+
+
+async def post_shutdown(application: Application) -> None:
+    pool = application.bot_data.get("db")
+    if pool:
+        await pool.close()
 
 
 def main() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
-    app = Application.builder().token(token).post_init(post_init).build()
+    app = Application.builder().token(token).post_init(post_init).post_shutdown(post_shutdown).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("track", track_command))
+    app.add_handler(CommandHandler("stoptrack", stoptrack_command))
+    app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("minbuy", minbuy_command))
     app.add_handler(CommandHandler("trending", trending_command))
     app.add_handler(CommandHandler("promote", promote_command))
     app.add_handler(CommandHandler("mypromos", mypromos_command))
