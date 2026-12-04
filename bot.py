@@ -5,6 +5,7 @@ import logging
 import os
 from html import escape
 import re
+import httpx
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -12,6 +13,7 @@ from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
 from helius import sync_helius_webhook, HeliusConfigError
+from payments import configured_price, create_promotion_order, payment_watch_job, PaymentConfigurationError
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -626,9 +628,27 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", text):
+            await update.effective_message.reply_text("This token is not eligible for promotion.")
+            return
+        min_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
+        if float(token.get("liquidity_usd") or 0) < min_liquidity:
+            await update.effective_message.reply_text(
+                f"This token needs at least ${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
+                parse_mode="HTML", disable_web_page_preview=True
+            )
+            return
         await update.effective_message.reply_text(
-            "✅ Token found. Paid promotion checkout is not connected yet.\n\n" + details,
-            parse_mode="HTML", disable_web_page_preview=True
+            "✅ Token passed the initial checks. Choose a promotion tier below.\n\n"
+            + details,
+            parse_mode="HTML", disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("Starter · 6 hours", callback_data="buy_starter")],
+                [InlineKeyboardButton("Boost · 12 hours", callback_data="buy_boost")],
+                [InlineKeyboardButton("Premium · 24 hours", callback_data="buy_premium")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
+            ])
         )
     else:
         await update.effective_message.reply_text(
@@ -657,6 +677,50 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.edit_message_text(
             "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
             parse_mode="HTML", reply_markup=back_keyboard()
+        )
+    elif action in {"buy_starter", "buy_boost", "buy_premium"}:
+        tier = action.removeprefix("buy_")
+        mint = context.user_data.get("pending_ca")
+        if not mint or not CA_RE.fullmatch(str(mint)):
+            await query.edit_message_text("Your token selection expired. Start /promote again.")
+            return
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
+            await query.edit_message_text("This token is not eligible for promotion.")
+            return
+        price = await configured_price(pool, tier)
+        if price is None:
+            await query.edit_message_text(
+                f"The {tier.title()} tier is not configured yet. Please contact support."
+            )
+            return
+        try:
+            price_lamports = int(price * Decimal(1_000_000_000))
+            if Decimal(price_lamports) / Decimal(1_000_000_000) != price:
+                raise ValueError("Price must have no more than 9 decimal places")
+            order = await create_promotion_order(
+                pool, update.effective_user.id, mint, tier, price_lamports
+            )
+        except (PaymentConfigurationError, ValueError) as exc:
+            log.warning("Could not create promotion order: %s", exc)
+            await query.edit_message_text(
+                "Checkout is temporarily unavailable. Please contact support."
+            )
+            return
+        await query.edit_message_text(
+            "💎 <b>Promotion order created</b>\n\n"
+            f"Tier: <b>{escape(tier.title())}</b> · {order['duration_hours']} hours\n"
+            f"Amount due: <b>{order['amount_sol']:.9f} SOL</b>\n"
+            f"Deposit address:\n<code>{order['wallet_address']}</code>\n\n"
+            f"Order expires: <b>{order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}</b>\n"
+            "Send SOL to this address on Solana mainnet. Use this address for this order only. "
+            "The bot credits finalized on-time deposits automatically. Partial deposits are tracked; "
+            "overpayments are held for manual review. Do not send tokens or NFTs.",
+            parse_mode="HTML", disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 My Promotions", callback_data="mypromos")],
+                [InlineKeyboardButton("⬅️ Main menu", callback_data="menu")],
+            ]),
         )
     elif action == "trending":
         try:
@@ -800,6 +864,7 @@ async def post_init(application: Application) -> None:
     pool = await create_pool(database_url)
     await migrate(pool)
     application.bot_data["db"] = pool
+    application.bot_data["payment_http"] = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))
     if application.job_queue:
         application.job_queue.run_repeating(
             refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
@@ -807,6 +872,9 @@ async def post_init(application: Application) -> None:
         application.job_queue.run_repeating(
             sync_trending_webhook_job, interval=300, first=30,
             name="trending-webhook-sync"
+        )
+        application.job_queue.run_repeating(
+            payment_watch_job, interval=15, first=15, name="promotion-payment-watch"
         )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
@@ -821,6 +889,9 @@ async def post_init(application: Application) -> None:
 
 async def post_shutdown(application: Application) -> None:
     pool = application.bot_data.get("db")
+    payment_http = application.bot_data.get("payment_http")
+    if payment_http:
+        await payment_http.aclose()
     if pool:
         await pool.close()
 
