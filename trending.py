@@ -215,10 +215,10 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
 async def get_organic_leaderboard(pool: asyncpg.Pool, limit: int = 10) -> list[asyncpg.Record]:
     return await pool.fetch(
         """WITH buyer_stats AS (
-               SELECT mint, COUNT(*) AS observed_buys_5m,
-                      COUNT(DISTINCT buyer) AS unique_buyers_5m,
+               SELECT mint, SUM(wallet_count) AS observed_buys_5m,
+                      COUNT(*) AS unique_buyers_5m,
                       MAX(wallet_count)::DOUBLE PRECISION
-                        / NULLIF(COUNT(*), 0) AS top_buyer_share_5m
+                        / NULLIF(SUM(wallet_count), 0) AS top_buyer_share_5m
                FROM (
                    SELECT mint,buyer,COUNT(*) AS wallet_count
                    FROM trending_trade_events
