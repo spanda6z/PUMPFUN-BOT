@@ -8,6 +8,7 @@ import hmac
 from contextlib import asynccontextmanager
 from html import escape
 import logging
+from dotenv import load_dotenv
 import os
 from decimal import Decimal
 from typing import Any
@@ -17,6 +18,8 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from db import create_pool, migrate
+
+load_dotenv()
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
