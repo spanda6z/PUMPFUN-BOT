@@ -176,7 +176,7 @@ async def _publish_one(context, promotion) -> None:
 async def promotion_lifecycle_job(context) -> None:
     pool = context.application.bot_data.get("db")
     channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
-    if not pool or not channel_id:
+    if not pool:
         return
     try:
         banned_queued = await pool.fetch(
@@ -217,7 +217,7 @@ async def promotion_lifecycle_job(context) -> None:
                RETURNING p.id,p.channel_message_id,o.user_id,p.mint"""
         )
         for row in expired:
-            if row["channel_message_id"]:
+            if channel_id and row["channel_message_id"]:
                 try:
                     await context.bot.edit_message_text(
                         chat_id=channel_id, message_id=row["channel_message_id"],
@@ -231,7 +231,7 @@ async def promotion_lifecycle_job(context) -> None:
                 f"Your sponsored promotion for <code>{escape(str(row['mint']))}</code> has ended.",
             )
 
-        if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
+        if channel_id and os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
             for tier in TIERS:
                 promotion = await _reserve_next(pool, tier)
                 if promotion:
