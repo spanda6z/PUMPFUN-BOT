@@ -35,3 +35,31 @@ def test_ignores_failed_transaction():
         "tokenTransfers": [{"mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 1}],
     }
     assert _buy_details(tx, "mintA") is None
+
+def test_ignores_sell_transaction_type():
+    tx = {
+        "type": "SELL", "transactionError": None,
+        "tokenTransfers": [{"mint": "mintA", "toUserAccount": "pool", "tokenAmount": 10}],
+        "accountData": [{"account": "pool", "nativeBalanceChange": 100000000}],
+    }
+    assert _buy_details(tx, "mintA") is None
+
+
+def test_requires_positive_sol_spend():
+    tx = {
+        "type": "SWAP", "transactionError": None,
+        "tokenTransfers": [{"mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 10}],
+        "accountData": [{"account": "buyer", "nativeBalanceChange": 0}],
+    }
+    assert _buy_details(tx, "mintA") is None
+
+
+def test_uses_native_transfer_fallback():
+    tx = {
+        "type": "SWAP", "transactionError": None,
+        "tokenTransfers": [{"mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 10}],
+        "nativeTransfers": [{"fromUserAccount": "buyer", "toUserAccount": "pool", "amount": 250000000}],
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is not None
+    assert result["sol_amount"] == Decimal("0.25")
