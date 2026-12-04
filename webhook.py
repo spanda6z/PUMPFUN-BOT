@@ -155,29 +155,52 @@ async def process_transaction(tx: dict[str, Any]) -> int:
         details = _buy_details(tx, mint)
         if not details:
             continue
-        inserted = await _pool.fetchval(
+        await _pool.execute(
             """INSERT INTO seen_transactions
                (signature,mint,buyer,sol_amount,token_amount)
                VALUES($1,$2,$3,$4,$5)
-               ON CONFLICT(signature) DO NOTHING
-               RETURNING signature""",
+               ON CONFLICT(signature) DO NOTHING""",
             signature, mint, details["buyer"], details["sol_amount"],
             details["token_amount"],
         )
-        if not inserted:
-            continue
         for group in groups:
             if details["sol_amount"] < Decimal(str(group["min_buy_sol"])):
                 continue
+            chat_id = group["chat_id"]
+            await _pool.execute(
+                """INSERT INTO buy_alert_deliveries(signature,chat_id)
+                   VALUES($1,$2) ON CONFLICT(signature,chat_id) DO NOTHING""",
+                signature, chat_id,
+            )
+            delivery = await _pool.fetchrow(
+                """SELECT status FROM buy_alert_deliveries
+                   WHERE signature=$1 AND chat_id=$2""", signature, chat_id
+            )
+            if not delivery or delivery["status"] == "sent":
+                continue
+            await _pool.execute(
+                """UPDATE buy_alert_deliveries
+                   SET attempts=attempts+1,status='sending',last_error=NULL
+                   WHERE signature=$1 AND chat_id=$2""", signature, chat_id
+            )
             try:
                 await _send_buy_alert(
-                    group["chat_id"], tx, mint, details, group["title"] or "Token"
+                    chat_id, tx, mint, details, group["title"] or "Token"
+                )
+                await _pool.execute(
+                    """UPDATE buy_alert_deliveries
+                       SET status='sent',sent_at=NOW(),last_error=NULL
+                       WHERE signature=$1 AND chat_id=$2""", signature, chat_id
                 )
                 alerts += 1
-            except Exception:
-                # Signature remains deduplicated; failed sends are logged and
-                # will not spam the group through repeated Helius deliveries.
-                log.exception("Could not deliver buy alert to chat %s", group["chat_id"])
+            except Exception as exc:
+                await _pool.execute(
+                    """UPDATE buy_alert_deliveries
+                       SET status='failed',last_error=$3
+                       WHERE signature=$1 AND chat_id=$2""",
+                    signature, chat_id, str(exc)[:1000],
+                )
+                log.exception("Could not deliver buy alert to chat %s", chat_id)
     return alerts
 
 
