@@ -130,3 +130,16 @@ To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`
 - Duplicate clicks reuse an existing open order for the same user/token/tier. A user may have at most three open orders at once.
 - Paid posts use a separate sponsored label and are never added to the organic leaderboard. Publishing time begins only when a channel post succeeds. Telegram send timeouts are moved to manual review rather than retried blindly.
 
+
+
+### Verified manual refunds
+
+The owner can inspect a specific order with `/order <order-uuid>`; this displays its deposit address, recorded payment signatures, cumulative receipts, and any verified refunds. The owner panel's manual-review queue includes overpayments, late deposits, rejected promotions, uncertain Telegram publishes, and partially paid expired orders.
+
+Refunds are still sent manually from the configured `MAIN_WALLET_ADDRESS` using an independently controlled wallet workflow. After a refund is finalized, record it with:
+
+```text
+/refundrecord <order-uuid> <recipient-wallet> <amount-SOL> <transaction-signature>
+```
+
+The bot independently fetches the finalized transaction and requires the exact SOL credit to the stated recipient plus a sufficient debit from `MAIN_WALLET_ADDRESS`. It prevents duplicate signatures and caps cumulative recorded refunds at the order's finalized receipts. It does **not** sign or send refunds, sweep deposit wallets, or recover customer private keys. Keep checkout disabled until manual refund and treasury operations have been exercised on devnet and custody controls reviewed.
