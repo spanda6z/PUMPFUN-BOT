@@ -214,6 +214,9 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
             await conn.execute(
                 "DELETE FROM trending_trade_events WHERE observed_at < NOW() - INTERVAL '14 days'"
             )
+            await conn.execute(
+                "DELETE FROM alert_rate_events WHERE created_at < NOW() - INTERVAL '2 days'"
+            )
     return len(accepted)
 
 
