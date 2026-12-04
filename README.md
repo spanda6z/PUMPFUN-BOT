@@ -136,10 +136,16 @@ To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`
 
 The owner can inspect a specific order with `/order <order-uuid>`; this displays its deposit address, recorded payment signatures, cumulative receipts, and any verified refunds. The owner panel's manual-review queue includes overpayments, late deposits, rejected promotions, uncertain Telegram publishes, and partially paid expired orders.
 
-Refunds are still sent manually from the configured `MAIN_WALLET_ADDRESS` using an independently controlled wallet workflow. After a refund is finalized, record it with:
+Refunds are still sent manually from the configured `MAIN_WALLET_ADDRESS` using an independently controlled wallet workflow. After a refund is finalized, record it with. The verifier now requires an explicit parsed System Program transfer from the configured treasury to the stated recipient, in addition to consistent balance deltas:
 
 ```text
 /refundrecord <order-uuid> <recipient-wallet> <amount-SOL> <transaction-signature>
 ```
 
 The bot independently fetches the finalized transaction and requires the exact SOL credit to the stated recipient plus a sufficient debit from `MAIN_WALLET_ADDRESS`. It prevents duplicate signatures and caps cumulative recorded refunds at the order's finalized receipts. It does **not** sign or send refunds, sweep deposit wallets, or recover customer private keys. Keep checkout disabled until manual refund and treasury operations have been exercised on devnet and custody controls reviewed.
+
+
+### Payment operations hardening
+- Refund recording rejects transactions that merely happen to show a recipient credit and treasury debit; it requires the parsed System Program transfer instruction to identify the configured treasury as the source, the stated recipient as destination, and the exact requested lamport amount.
+- Deposit signature scans request the latest 1,000 finalized signatures for each unique order wallet rather than only 25, reducing the chance that incidental wallet activity hides a payment before reconciliation.
+- Customer payment-status notifications use short database-backed claims so concurrent bot workers do not send the same status update simultaneously. A failed Telegram send becomes retryable when its two-minute claim expires.
