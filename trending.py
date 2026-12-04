@@ -171,6 +171,14 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
             acquired = await conn.fetchval("SELECT pg_try_advisory_xact_lock(72419031)")
             if not acquired:
                 return 0
+            banned_rows = await conn.fetch(
+                "SELECT mint FROM token_bans WHERE mint = ANY($1::text[])",
+                [row["mint"] for row in accepted],
+            )
+            banned = {str(item["mint"]) for item in banned_rows}
+            accepted = [row for row in accepted if row["mint"] not in banned]
+            if not accepted:
+                return 0
             for row in accepted:
                 values = (
                     row["mint"], row["symbol"], row["name"], row["price_usd"],
