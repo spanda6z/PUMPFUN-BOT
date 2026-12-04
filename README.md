@@ -51,8 +51,9 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Token-ban check before enabling a tracked mint.
 - GitHub Actions compile/dependency smoke check.
 
-### Not implemented yet
-- Helius webhook receiver, transaction decoding, buy alerts, and deduplication pipeline.
+### Implemented in progress
+- Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication and retryable delivery records.
+- Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
 - Group settings, rate limits, buyer/holder analytics, and admin-loss handling.
 - Organic trending data ingestion/scoring and channel publishing.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
@@ -72,10 +73,11 @@ uvicorn webhook:app --host 0.0.0.0 --port $PORT
 Configure these variables on **both** the Telegram worker and webhook service:
 - `DATABASE_URL` — same PostgreSQL database.
 - `TELEGRAM_BOT_TOKEN` — used by the webhook service to deliver group alerts.
-- `HELIUS_WEBHOOK_SECRET` — a long random secret. Configure Helius to send it as the `Authorization: Bearer <secret>` header (or `X-Helius-Secret`).
+- `HELIUS_WEBHOOK_SECRET` — a long random secret.
+- `HELIUS_API_KEY` and `HELIUS_WEBHOOK_URL` — enable the bot to create/update one shared Helius webhook automatically. The webhook ID is stored in PostgreSQL. Configure Helius to send it as the `Authorization: Bearer <secret>` header (or `X-Helius-Secret`).
 
 Set the Helius webhook URL to `https://<your-webhook-service-domain>/webhook/helius`, webhook type to **enhanced**, transaction type filter to **SWAP**, and monitor the token mint addresses that are configured in groups. This implementation authenticates the request, checks successful swap events for received tokens, estimates SOL spent from enhanced account balance changes/native transfers, applies each group's minimum-buy threshold, deduplicates signatures, and records per-chat delivery state for retry on Helius redelivery.
 
 Health check: `GET /health`.
 
-**Important limitations before production:** Helius enhanced webhook subscriptions must be kept synchronized with the set of tracked mints; subscription management is not yet automated. Buy parsing currently depends on the enhanced payload's `SWAP` type and account balance deltas, so validate it against real Pump.fun buys and sells on devnet/test data before mainnet use. No production Helius webhook has been registered, and no Railway service has been deployed.
+**Important limitations before production:** the Helius integration has not been exercised against live Pump.fun transactions or a deployed endpoint. Subscription creation/update is automated after configuration, but must be verified in a staging Helius account. Buy parsing currently depends on the enhanced payload's `SWAP` type and account balance deltas, so validate it against real Pump.fun buys and sells on devnet/test data before mainnet use. No production Helius webhook has been registered, and no Railway service has been deployed.
