@@ -151,7 +151,7 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             context, chat.id, chat.title or str(chat.id), update.effective_user.id, mint
         )
         await update.effective_message.reply_text(
-            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\nMint: <code>{mint}</code>",
+            f"Tracking enabled for <b>{escape(str(token['name']))}</b> ({escape(str(token['symbol']))})\nMint: <code>{escape(mint)}</code>",
             parse_mode="HTML", disable_web_page_preview=True
         )
         return
@@ -336,10 +336,10 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await update.effective_message.reply_text("I couldn't find an active Solana trading pair for that address.")
         return
     details = (
-        f"<b>{token['name']} ({token['symbol']})</b>\n"
+        f"<b>{escape(str(token['name']))} ({escape(str(token['symbol']))})</b>\n"
         f"Liquidity USD: {float(token.get('liquidity_usd') or 0):,.0f}\n"
         f"Market cap/FDV USD: {float(token.get('market_cap_usd') or 0):,.0f}\n"
-        f"<a href=\"{token['url']}\">View market pair</a>\n"
+        f"<a href=\"{escape(str(token['url']), quote=True)}\">View market pair</a>\n"
         f"<code>{text}</code>"
     )
     if action == "track":
@@ -414,7 +414,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         context.chat_data.pop("pending_track", None)
         await query.edit_message_text(
-            f"Tracking enabled for <b>{pending['name']}</b> ({pending['symbol']})\n"
+            f"Tracking enabled for <b>{escape(str(pending['name']))}</b> ({escape(str(pending['symbol']))})\n"
             f"Mint: <code>{escape(str(pending['mint']))}</code>",
             parse_mode="HTML",
         )
