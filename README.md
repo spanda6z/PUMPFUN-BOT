@@ -4,7 +4,7 @@ Async Python Telegram bot for Solana buy tracking, organic Pump.fun trending, an
 
 ## Current milestone
 
-The `main` branch currently contains the merged WIP full-stack implementation from `build/full-stack`. The project has a Telegram bot, PostgreSQL migrations, group buy-alert webhook, and an initial organic trending collector with observed buyer-wallet metrics. Paid promotion checkout, custody, settlement, owner operations, and production validation remain incomplete. Do not treat the merge as a production release.
+The `main` branch currently contains the merged WIP full-stack implementation from `build/full-stack`. The project has a Telegram bot, PostgreSQL migrations, a Helius group buy-alert webhook, organic trending, and a gated paid promotion order/payment/publishing pipeline. Refunds, treasury settlement, key recovery, live integration testing, and production validation remain incomplete. Do not treat the merge as a production release.
 
 ## Local setup
 
@@ -28,13 +28,13 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## Remaining implementation and verification
 
 1. Finish group tracker hardening and validate against real Pump.fun transaction fixtures. Group-level alert caps, bot-admin-loss pause/resume, and Telegram group migration handling are now implemented.
-2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
+2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and paid channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
 3. Complete paid promotions: add-ons, treasury sweep, refunds, and owner reconciliation. Initial tier checkout, unique encrypted deposit wallets, finalized SOL payment detection, partial/over/late payment classification, and customer notifications are implemented but gated off by default.
 4. Expand owner operations with full payment reconciliation/refund/sweep controls and end-to-end tests. Basic admin views, price/slot configuration storage, token bans, promotion removal, and audit logging are implemented.
 
 ## When to use Railway
 
-**Wait until the application has a runnable entrypoint, migrations, and passing tests.** Then create a Railway project with two services (Telegram worker and public webhook API) plus Railway PostgreSQL. Set variables from `.env.example` in Railway Variables, attach the database, deploy to staging, and test with a private group and Solana devnet before mainnet payments. The current bot uses Telegram polling; a Helius webhook must run as a separate ASGI service once implemented. Do not configure a live Helius webhook or accept customer payments until staging validation is complete.
+**Wait until the application has a runnable entrypoint, migrations, and passing tests.** Then create a Railway project with two services (Telegram worker and public webhook API) plus Railway PostgreSQL. Set variables from `.env.example` in Railway Variables, attach the database, deploy to staging, and test with a private group and Solana devnet before mainnet payments. The current bot uses Telegram polling; run `webhook.py` as a separate ASGI service for Helius delivery. Do not configure a live Helius webhook or accept customer payments until staging validation is complete.
 
 ## Safety
 
@@ -117,4 +117,14 @@ The bot can create a one-time deposit address per promotion order and encrypt th
 To configure tier pricing, the owner uses `/price starter 1.5`, `/price boost 3`, and `/price premium 5` (example values only). The bot requires a valid Fernet key and a Solana mainnet RPC endpoint for wallet creation and monitoring. `ENABLE_PROMOTION_CHECKOUT` defaults to `false`; keep it false until staging verification and custody/refund controls are complete. Set it to true only in an isolated staging environment with test funds after reviewing the wallet-custody implications.
 
 **Custody boundary:** deposit private keys are encrypted in PostgreSQL, but automated sweeping, refunds, key rotation, recovery, and treasury settlement are not implemented. A Telegram publish timeout is placed in `publish_uncertain` for manual review instead of being blindly retried, to avoid duplicate paid channel posts. Funds sent to generated order addresses can remain stranded. Do not enable mainnet checkout or solicit customer payments until those controls and an independent security review are complete. A finalized RPC response is used as confirmation; no live-chain reconciliation test has been performed yet.
+
+
+
+### Paid-promotion operational configuration
+- Set `TRENDING_CHANNEL_ID` to the target channel. The bot must be an administrator with permission to post and edit messages.
+- Configure `SOLANA_RPC_URL`, `WALLET_ENCRYPTION_KEY`, and `OWNER_TELEGRAM_ID` before creating orders.
+- Set tier prices with `/price starter <SOL>`, `/price boost <SOL>`, and `/price premium <SOL>`; set each tier's concurrent live slot cap with `/slots <tier> <count>`.
+- Set `ENABLE_PROMOTION_CHECKOUT=true` only after controlled staging checks. It defaults to false and blocks new orders and queued publishing.
+- Duplicate clicks reuse an existing open order for the same user/token/tier. A user may have at most three open orders at once.
+- Paid posts use a separate sponsored label and are never added to the organic leaderboard. Publishing time begins only when a channel post succeeds. Telegram send timeouts are moved to manual review rather than retried blindly.
 
