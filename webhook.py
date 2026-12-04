@@ -5,6 +5,7 @@ Run as a separate Railway service: uvicorn webhook:app --host 0.0.0.0 --port $PO
 from __future__ import annotations
 
 import hmac
+from contextlib import asynccontextmanager
 from html import escape
 import logging
 import os
@@ -22,13 +23,13 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("pumpfun_webhook")
-app = FastAPI(title="Pumpfun Bot Helius receiver", docs_url=None, redoc_url=None)
+
 _pool: asyncpg.Pool | None = None
 _http: httpx.AsyncClient | None = None
 
 
-@app.on_event("startup")
-async def startup() -> None:
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
     global _pool, _http
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
@@ -36,14 +37,21 @@ async def startup() -> None:
     _pool = await create_pool(database_url)
     await migrate(_pool)
     _http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0))
+    try:
+        yield
+    finally:
+        if _http:
+            await _http.aclose()
+            _http = None
+        if _pool:
+            await _pool.close()
+            _pool = None
 
 
-@app.on_event("shutdown")
-async def shutdown() -> None:
-    if _http:
-        await _http.aclose()
-    if _pool:
-        await _pool.close()
+app = FastAPI(
+    title="Pumpfun Bot Helius receiver", docs_url=None, redoc_url=None,
+    lifespan=lifespan,
+)
 
 
 def _authorized(value: str | None) -> bool:
