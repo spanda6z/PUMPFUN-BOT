@@ -50,6 +50,10 @@ async def _store_webhook_id(pool: asyncpg.Pool, webhook_id: str) -> None:
     )
 
 
+async def _clear_webhook_id(pool: asyncpg.Pool) -> None:
+    await pool.execute("DELETE FROM app_settings WHERE key='helius_webhook_id'")
+
+
 async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
     """Create or update the shared enhanced webhook for all active tracked mints."""
     api_key = os.getenv("HELIUS_API_KEY", "").strip()
@@ -62,14 +66,19 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
         )
 
     mints = await _tracked_mints(pool)
-    if not mints:
-        return "no_active_mints"
-
     headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(20.0, connect=5.0), headers=headers
     ) as client:
         webhook_id = await _stored_webhook_id(pool)
+        if not mints:
+            if webhook_id:
+                response = await client.delete(f"{API_BASE}/{webhook_id}")
+                if response.status_code not in (200, 204, 404):
+                    response.raise_for_status()
+                await _clear_webhook_id(pool)
+                log.info("Removed empty Helius webhook subscription %s", webhook_id)
+            return "no_active_mints"
         if not webhook_id:
             response = await client.post(API_BASE, json={
                 "webhookURL": endpoint,
