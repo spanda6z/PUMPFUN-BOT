@@ -813,7 +813,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"Amount due: <b>{order['amount_sol']:.9f} SOL</b>\n"
             f"Deposit address:\n<code>{order['wallet_address']}</code>\n\n"
             f"Order expires: <b>{order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}</b>\n"
-            "Send SOL to this address on Solana mainnet. Use this address for this order only. "
+            f"Network: <b>{escape(os.getenv('SOLANA_CLUSTER', 'mainnet-beta'))}</b>\n"
+            "Send SOL to this address on the configured Solana network. Use this address for this order only. "
             "The bot credits finalized on-time deposits automatically. Partial deposits are tracked; "
             "overpayments are held for manual review. Do not send tokens or NFTs.",
             parse_mode="HTML", disable_web_page_preview=True,
