@@ -201,7 +201,7 @@ async def process_transaction(tx: dict[str, Any]) -> int:
             )
 
         groups = await _pool.fetch(
-            """SELECT chat_id,title,min_buy_sol FROM groups
+            """SELECT chat_id,title,min_buy_sol,max_alerts_per_minute FROM groups
                WHERE is_active=TRUE AND tracked_mint=$1""", mint
         )
         if not groups:
