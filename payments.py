@@ -256,8 +256,11 @@ async def reconcile_order(
     pool: asyncpg.Pool, client: httpx.AsyncClient, order: asyncpg.Record,
 ) -> int:
     """Record finalized deposits idempotently and advance the order state."""
+    # Solana RPC permits up to 1,000 signatures per page. A per-order
+    # deposit wallet is normally quiet, but a larger page reduces the chance
+    # that unrelated spam pushes a legitimate deposit out of the scan window.
     signatures = await _rpc(client, "getSignaturesForAddress", [
-        order["wallet_address"], {"limit": 25, "commitment": "finalized"},
+        order["wallet_address"], {"limit": 1000, "commitment": "finalized"},
     ])
     added = 0
     for item in signatures or []:
