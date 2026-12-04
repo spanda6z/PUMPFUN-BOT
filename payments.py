@@ -72,15 +72,45 @@ async def create_promotion_order(
     if not os.getenv("SOLANA_RPC_URL", "").strip():
         raise PaymentConfigurationError("SOLANA_RPC_URL is not configured")
     cipher = _wallet_cipher()
-    keypair = Keypair()
-    address = str(keypair.pubkey())
-    encrypted_secret = cipher.encrypt(keypair.to_bytes()).decode("ascii")
-    order_id = uuid4()
     duration = TIER_DURATIONS[tier]
     async with pool.acquire() as conn:
         async with conn.transaction():
-            # Serialize capacity reservation/order creation by tier.
-            await conn.execute("SELECT pg_advisory_xact_lock(hashtext($1))", f"promo-order:{tier}")
+            # Prevent double-clicks from creating multiple deposit addresses and
+            # cap the number of simultaneous open orders per customer.
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext($1))", f"promo-user:{user_id}"
+            )
+            existing = await conn.fetchrow(
+                """SELECT id,wallet_address,amount_lamports,duration_hours,expires_at,tier
+                   FROM orders
+                   WHERE user_id=$1 AND mint=$2 AND tier=$3
+                     AND status IN ('awaiting_payment','underpaid')
+                     AND expires_at > NOW()
+                   ORDER BY created_at DESC LIMIT 1 FOR UPDATE""",
+                user_id, mint, tier,
+            )
+            if existing:
+                return {
+                    "id": existing["id"],
+                    "wallet_address": existing["wallet_address"],
+                    "amount_lamports": int(existing["amount_lamports"]),
+                    "amount_sol": Decimal(int(existing["amount_lamports"])) / Decimal(LAMPORTS_PER_SOL),
+                    "duration_hours": int(existing["duration_hours"]),
+                    "expires_at": existing["expires_at"],
+                    "tier": existing["tier"],
+                }
+            open_orders = await conn.fetchval(
+                """SELECT COUNT(*) FROM orders
+                   WHERE user_id=$1 AND status IN ('awaiting_payment','underpaid')
+                     AND expires_at > NOW()""",
+                user_id,
+            )
+            if int(open_orders or 0) >= 3:
+                raise ValueError("You already have three open promotion orders")
+            keypair = Keypair()
+            address = str(keypair.pubkey())
+            encrypted_secret = cipher.encrypt(keypair.to_bytes()).decode("ascii")
+            order_id = uuid4()
             await conn.execute(
                 """INSERT INTO orders
                    (id,user_id,mint,tier,duration_hours,amount_lamports,wallet_address,
@@ -100,7 +130,6 @@ async def create_promotion_order(
         "expires_at": expiry,
         "tier": tier,
     }
-
 
 async def _rpc(client: httpx.AsyncClient, method: str, params: list) -> dict:
     endpoint = os.getenv("SOLANA_RPC_URL", "").strip()
