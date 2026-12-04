@@ -712,6 +712,30 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 reply_markup=back_keyboard(),
             )
             return
+        channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
+        owner_id = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+        if not channel_id or not owner_id.isdigit() or not os.getenv("SOLANA_RPC_URL", "").strip():
+            await query.edit_message_text(
+                "Checkout is not configured yet. Please contact support."
+            )
+            return
+        try:
+            bot_user = await context.bot.get_me()
+            channel_admin = await context.bot.get_chat_member(channel_id, bot_user.id)
+            if channel_admin.status not in ("administrator", "creator") or (
+                channel_admin.status == "administrator"
+                and not getattr(channel_admin, "can_post_messages", False)
+            ):
+                await query.edit_message_text(
+                    "The promotion channel is not ready to accept orders. Please contact support."
+                )
+                return
+        except Exception:
+            log.exception("Could not verify promotion channel permissions")
+            await query.edit_message_text(
+                "The promotion channel is temporarily unavailable. Please try again later."
+            )
+            return
         tier = action.removeprefix("buy_")
         mint = context.user_data.get("pending_ca")
         if not mint or not CA_RE.fullmatch(str(mint)):
