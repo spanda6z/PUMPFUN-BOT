@@ -371,12 +371,25 @@ async def payment_watch_job(context) -> None:
                 )
         # Notify users only when the persisted order status changes; failed
         # Telegram sends remain eligible for retry on the next watcher tick.
+        # Claim notices atomically so multiple bot workers cannot send the
+        # same Telegram status update concurrently. Failed sends become
+        # eligible again after the two-minute lease expires.
         pending_notices = await pool.fetch(
-            """SELECT id,user_id,mint,tier,status,amount_lamports,paid_lamports,
-                      wallet_address,expires_at
-               FROM orders WHERE status IS DISTINCT FROM notified_status
-                 AND created_at > NOW() - INTERVAL '7 days'
-               ORDER BY created_at LIMIT 100"""
+            """WITH pending AS (
+                   SELECT id FROM orders
+                   WHERE status IS DISTINCT FROM notified_status
+                     AND created_at > NOW() - INTERVAL '7 days'
+                     AND (notification_claimed_at IS NULL
+                          OR notification_claimed_at < NOW()-INTERVAL '2 minutes')
+                   ORDER BY created_at
+                   LIMIT 100
+                   FOR UPDATE SKIP LOCKED
+               )
+               UPDATE orders o SET notification_claimed_at=NOW()
+               FROM pending
+               WHERE o.id=pending.id
+               RETURNING o.id,o.user_id,o.mint,o.tier,o.status,o.amount_lamports,
+                         o.paid_lamports,o.wallet_address,o.expires_at"""
         )
         for row in pending_notices:
             paid = int(row["paid_lamports"] or 0) / LAMPORTS_PER_SOL
@@ -417,7 +430,8 @@ async def payment_watch_job(context) -> None:
                     disable_web_page_preview=True,
                 )
                 await pool.execute(
-                    "UPDATE orders SET notified_status=$2 WHERE id=$1 AND status=$2",
+                    """UPDATE orders SET notified_status=$2,notification_claimed_at=NULL
+                       WHERE id=$1 AND status=$2""",
                     row["id"], row["status"],
                 )
             except Exception:
