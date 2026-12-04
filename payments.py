@@ -229,7 +229,13 @@ async def reconcile_order(
                     continue
                 total = int(current["paid_lamports"]) + lamports
                 expected = int(current["amount_lamports"])
-                new_status = "underpaid" if total < expected else ("paid" if total == expected else "overpaid")
+                if total < expected:
+                    new_status = (
+                        "underpaid" if datetime.now(timezone.utc) <= current["expires_at"]
+                        else "expired"
+                    )
+                else:
+                    new_status = "paid" if total == expected else "overpaid"
                 await conn.execute(
                     """UPDATE orders SET paid_lamports=$2,status=$3,
                        confirmed_at=CASE WHEN $3 IN ('paid','overpaid')
@@ -309,8 +315,9 @@ async def payment_watch_job(context) -> None:
                 )
             elif row["status"] == "expired":
                 message = (
-                    "Your promotion payment window expired before the full amount was received. "
-                    "Do not send more SOL to this order address; contact support if you already paid."
+                    f"Your promotion payment window expired before the full amount was received. "
+                    f"Recorded payments: {paid:.9f}/{due:.9f} SOL. Do not send more SOL to this order address; "
+                    "contact support if you believe a transfer is missing."
                 )
             else:
                 continue
