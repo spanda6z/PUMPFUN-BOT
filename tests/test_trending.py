@@ -50,3 +50,10 @@ def test_score_increases_with_real_market_activity():
     baseline = organic_score(pair)
     pair["volume"]["h1"] = 50000
     assert organic_score(pair) > baseline
+
+
+def test_score_rewards_transaction_count_not_just_buy_ratio():
+    pair = sample_pair()
+    baseline = organic_score(pair)
+    pair["txns"]["m5"] = {"buys": 200, "sells": 50}
+    assert organic_score(pair) > baseline
