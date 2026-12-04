@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+from decimal import Decimal, InvalidOperation
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
@@ -29,6 +30,7 @@ HELP_TEXT = (
     "❓ <b>Help</b>\n"
     "/start · main menu\n"
     "/track · track a token in a group\n"
+    "/minbuy · set the minimum buy alert amount (group admins)\n"
     "/trending · see what's trending\n"
     "/promote · buy trending\n"
     "/mypromos · your promotions\n"
@@ -160,6 +162,35 @@ async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     except Exception:
         log.exception("Helius subscription sync failed after stop")
     await update.effective_message.reply_text("Token tracking stopped.")
+
+
+async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /minbuy inside a group.")
+        return
+    member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+    if member.status not in ("administrator", "creator"):
+        await update.effective_message.reply_text("Only group admins can change the minimum buy.")
+        return
+    if len(context.args) != 1:
+        row = await get_group(context.application.bot_data["db"], chat.id)
+        current = row["min_buy_sol"] if row else Decimal("0.1")
+        await update.effective_message.reply_text(f"Current minimum buy: {current} SOL\nUsage: /minbuy 0.25")
+        return
+    try:
+        amount = Decimal(context.args[0])
+    except InvalidOperation:
+        amount = Decimal("-1")
+    if not amount.is_finite() or amount < 0 or amount > 1000:
+        await update.effective_message.reply_text("Enter a valid amount from 0 to 1000 SOL.")
+        return
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        "UPDATE groups SET min_buy_sol=$2 WHERE chat_id=$1",
+        chat.id, amount,
+    )
+    await update.effective_message.reply_text(f"Minimum buy alert set to {amount} SOL.")
 
 
 async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -328,6 +359,7 @@ def main() -> None:
     app.add_handler(CommandHandler("track", track_command))
     app.add_handler(CommandHandler("stoptrack", stoptrack_command))
     app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("minbuy", minbuy_command))
     app.add_handler(CommandHandler("trending", trending_command))
     app.add_handler(CommandHandler("promote", promote_command))
     app.add_handler(CommandHandler("mypromos", mypromos_command))
