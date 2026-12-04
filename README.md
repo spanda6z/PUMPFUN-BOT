@@ -30,7 +30,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 1. Finish group tracker hardening and validate against real Pump.fun transaction fixtures. Group-level alert caps, bot-admin-loss pause/resume, and Telegram group migration handling are now implemented.
 2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
 3. Implement paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
-4. Build owner admin panel, audit trail, operational analytics, and end-to-end tests.
+4. Expand owner operations with full payment reconciliation/refund/sweep controls and end-to-end tests. Basic admin views, price/slot configuration storage, token bans, promotion removal, and audit logging are implemented.
 
 ## When to use Railway
 
@@ -44,13 +44,13 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 ## Implementation progress
 
 ### Implemented on `build/full-stack`
-- Async Telegram bot skeleton and DM menu navigation.
+- Async Telegram bot and DM menu navigation, including persistent My Promotions history.
 - PostgreSQL connection pool and idempotent SQL migration runner.
 - DexScreener token-pair lookup for Solana mint validation and metadata.
 - Group `/track <mint>`, `/status`, `/stoptrack`, and `/minbuy <SOL>` commands with Telegram admin checks.
 - Explicit admin confirmation before replacing a group's existing tracked mint.
 - Token-ban check before enabling a tracked mint.
-- GitHub Actions compile/dependency smoke check.
+- Owner-only admin panel for overview, recent orders and tracked groups; audited `/price`, `/slots`, `/ban`, `/unban`, and `/promoremove` operations.\n- Serialized PostgreSQL migrations so the bot and webhook services can safely start against the same database.\n- GitHub Actions compile and unit-test checks.
 
 ### Implemented in progress
 - Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries return HTTP 503 for redelivery; already-sent group alerts remain idempotent.
@@ -96,3 +96,15 @@ Health check: `GET /health`.
 - If the bot is demoted or removed, tracking is paused while the selected mint is preserved. Restoring admin status resumes tracking. Telegram group-to-supergroup migration carries the group configuration and alert delivery state to the new chat ID.
 - Buy spend estimation intentionally does not fall back to arbitrary native SOL transfers; this avoids treating rent, tips, or unrelated transfers as a swap purchase. Enhanced balance deltas still require validation against real Pump.fun fixtures.
 
+
+
+## Owner operations (implemented, checkout still disabled)
+
+Set `OWNER_TELEGRAM_ID` to the numeric Telegram user ID authorized to administer the bot. Owner-only commands:
+- `/admin` — overview, recent orders, active tracked groups.
+- `/price starter 1.5` — store a tier price in PostgreSQL (amount is SOL).
+- `/slots starter 5` — store a tier slot cap.
+- `/ban <mint> [reason]` and `/unban <mint>` — manage token bans; banning pauses matching group tracking.
+- `/promoremove <promotion-uuid>` — mark a promotion removed.
+
+These settings and admin views do not constitute a functioning checkout. No customer deposit wallets are generated, no payments are accepted or reconciled, and no refunds or treasury sweeps are implemented. Do not advertise or accept paid promotions yet.
