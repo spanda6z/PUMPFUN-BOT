@@ -45,6 +45,22 @@ def sol_to_lamports(amount: Decimal) -> int:
     return int(lamports)
 
 
+def classify_payment(
+    total_lamports: int, expected_lamports: int,
+    payment_time: datetime, expires_at: datetime,
+    *, now: datetime | None = None,
+) -> str:
+    """Classify a finalized transfer using chain time and order deadline."""
+    if payment_time > expires_at:
+        return "late"
+    if total_lamports < expected_lamports:
+        current_time = now or datetime.now(timezone.utc)
+        return "underpaid" if current_time <= expires_at else "expired"
+    if total_lamports == expected_lamports:
+        return "paid"
+    return "overpaid"
+
+
 async def configured_price(pool: asyncpg.Pool, tier: str) -> Decimal | None:
     if tier not in TIER_DURATIONS:
         raise ValueError("Unknown promotion tier")
@@ -229,13 +245,11 @@ async def reconcile_order(
                     continue
                 total = int(current["paid_lamports"]) + lamports
                 expected = int(current["amount_lamports"])
-                if total < expected:
-                    new_status = (
-                        "underpaid" if datetime.now(timezone.utc) <= current["expires_at"]
-                        else "expired"
-                    )
-                else:
-                    new_status = "paid" if total == expected else "overpaid"
+                new_status = classify_payment(
+                    total, expected, payment_time, current["expires_at"]
+                )
+                if new_status == "late":
+                    raise RuntimeError("Late payment classification changed during transaction")
                 await conn.execute(
                     """UPDATE orders SET paid_lamports=$2,status=$3,
                        confirmed_at=CASE WHEN $3 IN ('paid','overpaid')
