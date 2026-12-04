@@ -51,7 +51,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
     if not mints:
         return "no_active_mints"
 
-    headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
+    headers = {"X-Api-Key": api_key, "Content-Type": "application/json"}
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(20.0, connect=5.0), headers=headers
     ) as client:
