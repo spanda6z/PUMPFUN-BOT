@@ -144,6 +144,7 @@ async def process_transaction(tx: dict[str, Any]) -> int:
         if item.get("mint") and item.get("toUserAccount")
     }
     alerts = 0
+    delivery_failures = 0
     for mint in mints:
         groups = await _pool.fetch(
             """SELECT chat_id,title,min_buy_sol FROM groups
@@ -198,7 +199,12 @@ async def process_transaction(tx: dict[str, Any]) -> int:
                        WHERE signature=$1 AND chat_id=$2""",
                     signature, chat_id, str(exc)[:1000],
                 )
+                delivery_failures += 1
                 log.exception("Could not deliver buy alert to chat %s", chat_id)
+    if delivery_failures:
+        # Return a 5xx to Helius so it redelivers the event. Already-sent
+        # destinations remain protected by the outbox's idempotency claim.
+        raise RuntimeError(f"{delivery_failures} buy alert delivery(ies) failed")
     return alerts
 
 
@@ -222,7 +228,11 @@ async def helius_webhook(
     if not isinstance(payload, list):
         raise HTTPException(status_code=400, detail="Expected Helius enhanced webhook array")
     count = 0
-    for tx in payload:
-        if isinstance(tx, dict):
-            count += await process_transaction(tx)
+    try:
+        for tx in payload:
+            if isinstance(tx, dict):
+                count += await process_transaction(tx)
+    except Exception as exc:
+        log.exception("Helius event batch was not fully processed")
+        raise HTTPException(status_code=503, detail="Event processing failed; retry delivery") from exc
     return {"alerts_sent": count, "events_received": len(payload)}
