@@ -27,7 +27,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## Remaining implementation and verification
 
-1. Complete group tracker hardening: rate limits, per-group settings, group migration handling, bot-admin-loss pause behavior, and real Pump.fun transaction validation.
+1. Finish group tracker hardening and validate against real Pump.fun transaction fixtures. Group-level alert caps, bot-admin-loss pause/resume, and Telegram group migration handling are now implemented.
 2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
 3. Implement paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
 4. Build owner admin panel, audit trail, operational analytics, and end-to-end tests.
@@ -56,10 +56,10 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries return HTTP 503 for redelivery; already-sent group alerts remain idempotent.
 - Organic candidate mints are included in a bounded Helius subscription; observed buy events are stored by signature/mint and used to display five-minute distinct buyer-wallet counts and top-wallet concentration. This is partial observation, not complete chain-wide coverage or proof of wash trading.
 - Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
-- Additional group settings, rate limits, buyer/holder analytics, and admin-loss handling.
+- Configurable per-group alert caps (`/maxalerts`, 0–120/minute), admin-loss pause/resume, and Telegram supergroup migration handling. `/mypromos` now reads the user’s persisted order/promotion history.
 - Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, coordinated-wallet detection, holder growth, and channel publishing remain.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
-- Integration tests and end-to-end deployment verification. Unit tests cover the buy parser and organic score/normalization, but have not yet been run in CI.
+- Integration tests and end-to-end deployment verification. CI unit tests cover parser behavior, rate-limit admission/retry idempotency, HTML escaping, and organic score/normalization; no live Telegram, PostgreSQL, Helius, or chain integration test has been performed.
 
 Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
 
@@ -87,3 +87,12 @@ Set `HELIUS_WEBHOOK_URL` to `https://<your-webhook-service-domain>/webhook/heliu
 Health check: `GET /health`.
 
 **Important limitations before production:** the Helius integration has not been exercised against live Pump.fun transactions or a deployed endpoint. Subscription creation/update is automated after configuration, but must be verified in a staging Helius account. Buy parsing currently depends on the enhanced payload's `SWAP` type and account balance deltas, so validate it against real Pump.fun buys and sells on devnet/test data before mainnet use. No production Helius webhook has been registered, and no Railway service has been deployed.
+
+
+## Group alert controls
+
+- `/minbuy` shows the current SOL threshold; `/minbuy 0.25` changes it.
+- `/maxalerts` shows the per-minute group cap; `/maxalerts 20` sets it. Set `/maxalerts 0` to suppress alerts. The cap is enforced with a PostgreSQL advisory lock and a rolling one-minute event table, and Helius retries for an already-admitted signature remain eligible.
+- If the bot is demoted or removed, tracking is paused while the selected mint is preserved. Restoring admin status resumes tracking. Telegram group-to-supergroup migration carries the group configuration and alert delivery state to the new chat ID.
+- Buy spend estimation intentionally does not fall back to arbitrary native SOL transfers; this avoids treating rent, tips, or unrelated transfers as a swap purchase. Enhanced balance deltas still require validation against real Pump.fun fixtures.
+
