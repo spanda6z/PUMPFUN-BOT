@@ -5,6 +5,8 @@ import logging
 import os
 import re
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from db import create_pool, migrate, save_group, set_tracked_token, get_group
+from market import lookup_token
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
@@ -78,8 +80,43 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if update.effective_chat and update.effective_chat.type != "private":
-        await update.effective_message.reply_text("Token tracking will be enabled in the group-tracker stage.")
+    chat = update.effective_chat
+    if chat and chat.type != "private":
+        if not context.args:
+            row = await get_group(context.application.bot_data["db"], chat.id)
+            current = row["tracked_mint"] if row else None
+            await update.effective_message.reply_text(
+                f"Tracked token: <code>{current}</code>" if current else "Usage: /track <Solana token mint>",
+                parse_mode="HTML"
+            )
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await update.effective_message.reply_text("Only group admins can configure token tracking.")
+            return
+        mint = context.args[0].strip()
+        if not CA_RE.fullmatch(mint):
+            await update.effective_message.reply_text("Invalid Solana mint address.")
+            return
+        try:
+            token = await lookup_token(mint)
+        except Exception:
+            log.exception("Token lookup failed")
+            await update.effective_message.reply_text("Token lookup is temporarily unavailable. Try again.")
+            return
+        if not token:
+            await update.effective_message.reply_text("I couldn't find a traded Solana token for that address.")
+            return
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
+            await update.effective_message.reply_text("This token is blocked from tracking.")
+            return
+        await save_group(pool, chat.id, chat.title or str(chat.id), update.effective_user.id)
+        await set_tracked_token(pool, chat.id, mint)
+        await update.effective_message.reply_text(
+            f"Tracking enabled for <b>{token['name']}</b> ({token['symbol']})\nMint: <code>{mint}</code>",
+            parse_mode="HTML", disable_web_page_preview=True
+        )
         return
     context.user_data["awaiting_ca"] = "track"
     await update.effective_message.reply_text(
@@ -93,6 +130,35 @@ async def promote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     await update.effective_message.reply_text(
         "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
         parse_mode="HTML", reply_markup=back_keyboard()
+    )
+
+
+async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /stoptrack inside a group.")
+        return
+    member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+    if member.status not in ("administrator", "creator"):
+        await update.effective_message.reply_text("Only group admins can stop tracking.")
+        return
+    await context.application.bot_data["db"].execute(
+        "UPDATE groups SET is_active=FALSE,tracked_mint=NULL WHERE chat_id=$1", chat.id
+    )
+    await update.effective_message.reply_text("Token tracking stopped.")
+
+
+async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /status inside a group.")
+        return
+    row = await get_group(context.application.bot_data["db"], chat.id)
+    if not row or not row["tracked_mint"]:
+        await update.effective_message.reply_text("No token is currently being tracked.")
+        return
+    await update.effective_message.reply_text(
+        f"Tracked mint: <code>{row['tracked_mint']}</code>", parse_mode="HTML"
     )
 
 
@@ -199,18 +265,32 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
 
 
 async def post_init(application: Application) -> None:
+    database_url = os.getenv("DATABASE_URL")
+    if not database_url:
+        raise RuntimeError("DATABASE_URL is required")
+    pool = await create_pool(database_url)
+    await migrate(pool)
+    application.bot_data["db"] = pool
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
-    log.info("Started as @%s", me.username)
+    log.info("Started as @%s; PostgreSQL ready", me.username)
+
+
+async def post_shutdown(application: Application) -> None:
+    pool = application.bot_data.get("db")
+    if pool:
+        await pool.close()
 
 
 def main() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
         raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
-    app = Application.builder().token(token).post_init(post_init).build()
+    app = Application.builder().token(token).post_init(post_init).post_shutdown(post_shutdown).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("track", track_command))
+    app.add_handler(CommandHandler("stoptrack", stoptrack_command))
+    app.add_handler(CommandHandler("status", status_command))
     app.add_handler(CommandHandler("trending", trending_command))
     app.add_handler(CommandHandler("promote", promote_command))
     app.add_handler(CommandHandler("mypromos", mypromos_command))
