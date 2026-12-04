@@ -6,6 +6,7 @@ import os
 from html import escape
 import re
 from decimal import Decimal, InvalidOperation
+from uuid import UUID
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
@@ -562,10 +563,15 @@ async def promoremove_command(update: Update, context: ContextTypes.DEFAULT_TYPE
     if len(context.args) != 1:
         await update.effective_message.reply_text("Usage: /promoremove <promotion UUID>")
         return
+    try:
+        promotion_id = str(UUID(context.args[0]))
+    except ValueError:
+        await update.effective_message.reply_text("Enter a valid promotion UUID.")
+        return
     pool = context.application.bot_data["db"]
     row = await pool.fetchrow(
         "UPDATE promotions SET status='removed' WHERE id=$1::uuid RETURNING id,mint",
-        context.args[0],
+        promotion_id,
     )
     if not row:
         await update.effective_message.reply_text("Promotion not found.")
