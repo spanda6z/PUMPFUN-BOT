@@ -241,19 +241,19 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
 async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
     rows = await get_organic_leaderboard(context.application.bot_data["db"], 10)
     if not rows:
-        return "🔥 <b>Organic Pump.fun Trending</b>\\nNo qualifying market data yet. Try again shortly."
+        return "🔥 <b>Organic Pump.fun Trending</b>\nNo qualifying market data yet. Try again shortly."
     lines = ["🔥 <b>Organic Pump.fun Trending</b>", "<i>Ranked by market activity; paid placements are excluded.</i>"]
     for index, row in enumerate(rows, 1):
         name = row["name"] or row["symbol"] or "Unknown"
         volume = float(row["volume_1h"] or 0)
         liquidity = float(row["liquidity_usd"] or 0)
         lines.append(
-            f"\\n<b>{index}. {name} ({row['symbol'] or 'TOKEN'})</b>\\n"
-            f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\\n"
-            f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\\n"
+            f"\n<b>{index}. {name} ({row['symbol'] or 'TOKEN'})</b>\n"
+            f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\n"
+            f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\n"
             f"<code>{row['mint']}</code>"
         )
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 
 async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -271,7 +271,7 @@ async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         message = await render_trending(context)
     except Exception:
         log.exception("Could not load organic trending")
-        message = "🔥 <b>Organic Pump.fun Trending</b>\\nMarket data is temporarily unavailable."
+        message = "🔥 <b>Organic Pump.fun Trending</b>\nMarket data is temporarily unavailable."
     await update.effective_message.reply_text(
         message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
     )
