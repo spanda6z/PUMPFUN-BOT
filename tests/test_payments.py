@@ -110,9 +110,16 @@ def test_verified_refund_requires_exact_recipient_credit_and_treasury_debit(monk
             return Response(self.payload)
 
     valid = {
-        "transaction": {"message": {"accountKeys": [
-            {"pubkey": "treasury"}, {"pubkey": "recipient"}
-        ]}},
+        "transaction": {"message": {
+            "accountKeys": [{"pubkey": "treasury"}, {"pubkey": "recipient"}],
+            "instructions": [{
+                "program": "system",
+                "parsed": {"type": "transfer", "info": {
+                    "source": "treasury", "destination": "recipient",
+                    "lamports": 1_000_000_000,
+                }},
+            }],
+        }},
         "meta": {"err": None, "preBalances": [2_000_000_000, 0],
                  "postBalances": [999_995_000, 1_000_000_000]},
         "blockTime": 1_800_000_000,
@@ -133,4 +140,40 @@ def test_verified_refund_requires_exact_recipient_credit_and_treasury_debit(monk
     }
     assert asyncio.run(verify_finalized_refund(
         Client(wrong_treasury), "sig", "treasury", "recipient", 1_000_000_000
+    )) is None
+
+    # A matching balance delta is not proof if the explicit transfer came
+    # from another wallet and the treasury paid an unrelated transaction fee.
+    unrelated_source = {
+        **valid,
+        "transaction": {"message": {
+            "accountKeys": [{"pubkey": "treasury"}, {"pubkey": "recipient"}, {"pubkey": "attacker"}],
+            "instructions": [{
+                "program": "system",
+                "parsed": {"type": "transfer", "info": {
+                    "source": "attacker", "destination": "recipient",
+                    "lamports": 1_000_000_000,
+                }},
+            }],
+        }},
+    }
+    assert asyncio.run(verify_finalized_refund(
+        Client(unrelated_source), "sig", "treasury", "recipient", 1_000_000_000
+    )) is None
+
+    wrong_transfer_amount = {
+        **valid,
+        "transaction": {"message": {
+            **valid["transaction"]["message"],
+            "instructions": [{
+                "program": "system",
+                "parsed": {"type": "transfer", "info": {
+                    "source": "treasury", "destination": "recipient",
+                    "lamports": 999_999_999,
+                }},
+            }],
+        }},
+    }
+    assert asyncio.run(verify_finalized_refund(
+        Client(wrong_transfer_amount), "sig", "treasury", "recipient", 1_000_000_000
     )) is None
