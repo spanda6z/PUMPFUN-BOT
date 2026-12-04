@@ -127,3 +127,54 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
     assert "<b>&lt;b&gt;Group&lt;/b&gt;</b>" in message
     assert "&lt;bad&gt;" in message
     assert "<b>Group</b> buy detected" not in message
+
+
+def test_group_alert_rate_limit_admission_is_atomic_and_retry_safe():
+    import webhook
+
+    class Transaction:
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *args):
+            return False
+
+    class Connection:
+        def __init__(self):
+            self.events = set()
+            self.recent = 0
+        def transaction(self):
+            return Transaction()
+        async def execute(self, query, *args):
+            if "INSERT INTO alert_rate_events" in query:
+                self.events.add((args[0], args[1]))
+        async def fetchval(self, query, *args):
+            if "pg_advisory_xact_lock" in query:
+                return None
+            if "SELECT EXISTS" in query:
+                return (args[0], args[1]) in self.events
+            if "COUNT(*)" in query:
+                return self.recent
+            raise AssertionError(query)
+
+    class Acquire:
+        def __init__(self, conn):
+            self.conn = conn
+        async def __aenter__(self):
+            return self.conn
+        async def __aexit__(self, *args):
+            return False
+
+    class Pool:
+        def __init__(self):
+            self.conn = Connection()
+        def acquire(self):
+            return Acquire(self.conn)
+
+    async def run():
+        pool = Pool()
+        assert await webhook._allow_group_alert(pool, "sig1", -100, 1)
+        pool.conn.recent = 1
+        assert await webhook._allow_group_alert(pool, "sig1", -100, 1)
+        assert not await webhook._allow_group_alert(pool, "sig2", -100, 1)
+
+    asyncio.run(run())
