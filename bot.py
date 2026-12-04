@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from dotenv import load_dotenv
 import os
 from html import escape
 import re
@@ -18,6 +19,8 @@ from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
 )
+
+load_dotenv()
 
 logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
