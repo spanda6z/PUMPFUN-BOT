@@ -857,13 +857,74 @@ async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    if not update.effective_chat or update.effective_chat.type != "private":
+    message = update.effective_message
+    chat = update.effective_chat
+    if not message or not chat:
         return
-    text = (update.effective_message.text or "").strip()
+    text = (message.text or "").strip()
+
+    # A CA sent as a reply to the bot's Track a Token prompt in a group
+    # should configure tracking directly; /track is not required.
+    if chat.type != "private":
+        replied = message.reply_to_message
+        if not replied or not replied.from_user or not replied.from_user.is_bot:
+            return
+        prompt = (replied.text or replied.caption or "").lower()
+        if "track a token" not in prompt and "send me the solana contract address" not in prompt:
+            return
+        match = CA_RE.search(text)
+        if not match:
+            await message.reply_text("Please reply to the Track a Token message with a valid Solana contract address.")
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await message.reply_text("Only group admins can configure token tracking.")
+            return
+        mint = match.group(0)
+        try:
+            token = await lookup_token(mint)
+        except Exception:
+            log.exception("Token lookup failed for replied-to group CA")
+            await message.reply_text("Token lookup is temporarily unavailable. Please try again.")
+            return
+        if not token:
+            await message.reply_text("I couldn't find an active Solana trading pair for that address.")
+            return
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
+            await message.reply_text("This token is blocked from tracking.")
+            return
+        row = await get_group(pool, chat.id)
+        previous = row["tracked_mint"] if row else None
+        if previous and previous != mint:
+            context.chat_data["pending_track"] = {
+                "mint": mint, "user_id": update.effective_user.id,
+                "name": token["name"], "symbol": token["symbol"],
+            }
+            await message.reply_text(
+                f"⚠️ This group is already tracking <code>{escape(str(previous))}</code>.\n"
+                f"Replace it with <b>{escape(str(token['name']))}</b> ({escape(str(token['symbol']))})?",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("Replace token", callback_data="track_confirm"),
+                    InlineKeyboardButton("Cancel", callback_data="track_cancel"),
+                ]]),
+            )
+            return
+        await enable_group_tracking(
+            context, chat.id, chat.title or str(chat.id), update.effective_user.id, mint
+        )
+        await message.reply_text(
+            f"✅ Tracking enabled for <b>{escape(str(token['name']))}</b> "
+            f"({escape(str(token['symbol']))})\nMint: <code>{escape(mint)}</code>",
+            parse_mode="HTML", disable_web_page_preview=True,
+        )
+        return
+
     action = context.user_data.get("awaiting_ca")
     if not CA_RE.fullmatch(text):
         if action:
-            await update.effective_message.reply_text("That doesn't look like a Solana address. Please try again.")
+            await message.reply_text("That doesn't look like a Solana address. Please try again.")
         return
     context.user_data["pending_ca"] = text
     context.user_data.pop("awaiting_ca", None)
@@ -871,10 +932,10 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         token = await lookup_token(text)
     except Exception:
         log.exception("Token lookup failed")
-        await update.effective_message.reply_text("Token lookup is temporarily unavailable. Please retry.")
+        await message.reply_text("Token lookup is temporarily unavailable. Please retry.")
         return
     if not token:
-        await update.effective_message.reply_text("I couldn't find an active Solana trading pair for that address.")
+        await message.reply_text("I couldn't find an active Solana trading pair for that address.")
         return
     details = (
         f"<b>{escape(str(token['name']))} ({escape(str(token['symbol']))})</b>\n"
@@ -884,23 +945,23 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"<code>{text}</code>"
     )
     if action == "track":
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
         pool = context.application.bot_data["db"]
         if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", text):
-            await update.effective_message.reply_text("This token is not eligible for promotion.")
+            await message.reply_text("This token is not eligible for promotion.")
             return
         min_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
         if float(token.get("liquidity_usd") or 0) < min_liquidity:
-            await update.effective_message.reply_text(
-                f"This token needs at least ${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
+            await message.reply_text(
+                f"This token needs at least \${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
                 parse_mode="HTML", disable_web_page_preview=True
             )
             return
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "✅ Token passed the initial checks. Choose a promotion tier below.\n\n"
             + details,
             parse_mode="HTML", disable_web_page_preview=True,
@@ -912,7 +973,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             ])
         )
     else:
-        await update.effective_message.reply_text(
+        await message.reply_text(
             "Token found. Would you like to track or promote it?\n\n" + details,
             parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
