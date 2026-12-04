@@ -298,10 +298,41 @@ async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
         message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
     )
 
+async def render_user_promotions(pool, user_id: int) -> str:
+    rows = await pool.fetch(
+        """SELECT o.id,o.mint,o.tier,o.duration_hours,o.amount_lamports,o.status,
+                  o.expires_at,o.created_at,p.status AS promotion_status,
+                  p.starts_at,p.ends_at
+           FROM orders o LEFT JOIN promotions p ON p.order_id=o.id
+           WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 10""",
+        user_id,
+    )
+    if not rows:
+        return "📋 <b>My Promotions</b>\nNo promotion orders yet."
+    lines = ["📋 <b>My Promotions</b>"]
+    for row in rows:
+        mint = escape(str(row["mint"]))
+        tier = escape(str(row["tier"]).title())
+        status = escape(str(row["promotion_status"] or row["status"]).replace("_", " ").title())
+        lines.append(
+            f"\n<b>{tier}</b> · {status}\n"
+            f"CA: <code>{mint}</code>\n"
+            f"Duration: {row['duration_hours']}h · "
+            f"Payment: {int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+        )
+        if row["ends_at"]:
+            lines.append(f"\nEnds: {row['ends_at'].strftime('%Y-%m-%d %H:%M UTC')}")
+        elif row["status"] == "awaiting_payment":
+            lines.append(f"\nPayment window closes: {row['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}")
+    return "\n".join(lines)
+
+
 async def mypromos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = await render_user_promotions(
+        context.application.bot_data["db"], update.effective_user.id
+    )
     await update.effective_message.reply_text(
-        "📋 <b>My Promotions</b>\nNo promotions yet.",
-        parse_mode="HTML",
+        message, parse_mode="HTML",
         reply_markup=InlineKeyboardMarkup([
             [InlineKeyboardButton("💎 Buy Trending", callback_data="promote")],
             [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
@@ -391,9 +422,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
         )
     elif action == "mypromos":
+        message = await render_user_promotions(
+            context.application.bot_data["db"], update.effective_user.id
+        )
         await query.edit_message_text(
-            "📋 <b>My Promotions</b>\nNo promotions yet.",
-            parse_mode="HTML",
+            message, parse_mode="HTML",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("💎 Buy Trending", callback_data="promote")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
@@ -429,14 +462,67 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     change = update.my_chat_member
-    if not change:
+    if not change or change.chat.type == "private":
         return
     new_status = change.new_chat_member.status
-    if new_status in ("member", "administrator"):
+    old_status = change.old_chat_member.status
+    pool = context.application.bot_data["db"]
+    if new_status in ("left", "kicked", "member"):
+        # Preserve the selected mint, but pause alerts until the bot is an admin again.
+        await pool.execute(
+            "UPDATE groups SET is_active=FALSE WHERE chat_id=$1", change.chat.id
+        )
+        if new_status in ("left", "kicked"):
+            return
         await context.bot.send_message(
             chat_id=change.chat.id,
-            text="👋 Pumpfun Bot is here!\nMake me an admin so I can post buys.\nThen send /track <contract address>."
+            text="👋 Pumpfun Bot is here! Please promote me to admin before enabling buy alerts."
         )
+        return
+    if new_status == "administrator":
+        await pool.execute(
+            """UPDATE groups SET is_active=(tracked_mint IS NOT NULL),title=$2
+               WHERE chat_id=$1""", change.chat.id, change.chat.title or str(change.chat.id)
+        )
+        if old_status != "administrator":
+            await context.bot.send_message(
+                chat_id=change.chat.id,
+                text="✅ Admin access detected. Existing tracking has been resumed if a token was configured. Use /status to check it."
+            )
+
+
+async def on_group_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if not message or not message.migrate_to_chat_id:
+        return
+    old_id = message.chat_id
+    new_id = message.migrate_to_chat_id
+    pool = context.application.bot_data["db"]
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                """INSERT INTO groups(chat_id,title,owner_user_id,tracked_mint,tracked_since,
+                       is_active,min_buy_sol,buy_emoji,whale_threshold_sol,media_url,website_url,
+                       x_url,telegram_url,promotion_tips,promote_button,last_tip_at,created_at,
+                       max_alerts_per_minute)
+                   SELECT $2,title,owner_user_id,tracked_mint,tracked_since,is_active,min_buy_sol,
+                       buy_emoji,whale_threshold_sol,media_url,website_url,x_url,telegram_url,
+                       promotion_tips,promote_button,last_tip_at,created_at,max_alerts_per_minute
+                   FROM groups WHERE chat_id=$1
+                   ON CONFLICT(chat_id) DO UPDATE SET
+                       title=EXCLUDED.title,owner_user_id=EXCLUDED.owner_user_id,
+                       tracked_mint=EXCLUDED.tracked_mint,tracked_since=EXCLUDED.tracked_since,
+                       is_active=EXCLUDED.is_active,min_buy_sol=EXCLUDED.min_buy_sol,
+                       max_alerts_per_minute=EXCLUDED.max_alerts_per_minute""",
+                old_id, new_id
+            )
+            await conn.execute("UPDATE buy_alert_deliveries SET chat_id=$2 WHERE chat_id=$1", old_id, new_id)
+            await conn.execute("UPDATE alert_rate_events SET chat_id=$2 WHERE chat_id=$1", old_id, new_id)
+            await conn.execute("DELETE FROM groups WHERE chat_id=$1", old_id)
+    try:
+        await sync_helius_webhook(pool)
+    except Exception:
+        log.exception("Could not sync Helius subscriptions after group migration")
 
 
 async def post_init(application: Application) -> None:
@@ -488,6 +574,7 @@ def main() -> None:
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
     app.add_handler(MessageHandler(filters.StatusUpdate.MY_CHAT_MEMBER, on_my_chat_member))
+    app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_group_migrate))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
