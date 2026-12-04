@@ -267,7 +267,14 @@ async def process_transaction(tx: dict[str, Any]) -> int:
 
 @app.get("/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok" if _pool is not None else "starting"}
+    if _pool is None:
+        raise HTTPException(status_code=503, detail="Database pool is starting")
+    try:
+        await _pool.fetchval("SELECT 1")
+    except Exception as exc:
+        log.warning("Webhook health check failed: %s", exc)
+        raise HTTPException(status_code=503, detail="Database unavailable") from exc
+    return {"status": "ok"}
 
 
 @app.post("/webhook/helius")
