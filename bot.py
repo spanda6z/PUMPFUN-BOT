@@ -260,6 +260,9 @@ async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
             f"\n<b>{index}. {name} ({symbol})</b>\n"
             f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\n"
             f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\n"
+            f"Observed buyer wallets (5m): {row['unique_buyers_5m']} "
+            f"({row['observed_buys_5m']} observed buys)\n"
+            f"Top-wallet share: {float(row['top_buyer_share_5m'] or 0):.0%}\n"
             f"{market_link}<code>{mint}</code>"
         )
     return "\n".join(lines)
@@ -272,6 +275,16 @@ async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
             log.info("Updated %d organic trending token snapshots", count)
     except Exception:
         log.exception("Organic trending refresh failed")
+
+
+async def sync_trending_webhook_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await sync_helius_webhook(context.application.bot_data["db"])
+    except HeliusConfigError:
+        # Helius is optional in local development and staging.
+        return
+    except Exception:
+        log.exception("Could not synchronize organic trending webhook addresses")
 
 
 async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -436,6 +449,10 @@ async def post_init(application: Application) -> None:
     if application.job_queue:
         application.job_queue.run_repeating(
             refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
+        )
+        application.job_queue.run_repeating(
+            sync_trending_webhook_job, interval=300, first=30,
+            name="trending-webhook-sync"
         )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
