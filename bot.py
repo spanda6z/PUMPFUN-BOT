@@ -121,8 +121,12 @@ async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
 
 
 async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not update.effective_chat or update.effective_chat.type != "private":
+        return
     text = (update.effective_message.text or "").strip()
     if not CA_RE.fullmatch(text):
+        if context.user_data.get("awaiting_ca"):
+            await update.effective_message.reply_text("That doesn't look like a Solana address.")
         return
     context.user_data["pending_ca"] = text
     action = context.user_data.pop("awaiting_ca", None)
