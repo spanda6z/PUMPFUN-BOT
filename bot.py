@@ -957,7 +957,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         min_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
         if float(token.get("liquidity_usd") or 0) < min_liquidity:
             await message.reply_text(
-                f"This token needs at least \${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
+                f"This token needs at least ${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
                 parse_mode="HTML", disable_web_page_preview=True
             )
             return
