@@ -465,7 +465,7 @@ async def admin_review(pool) -> str:
     promotions = await pool.fetch(
         """SELECT p.id,p.mint,p.status,o.user_id
            FROM promotions p JOIN orders o ON o.id=p.order_id
-           WHERE p.status IN ('payment_review','publish_uncertain')
+           WHERE p.status IN ('payment_review','publish_uncertain','rejected')
            ORDER BY p.updated_at DESC LIMIT 10"""
     )
     lines = ["⚠️ <b>Manual review queue</b>"]
