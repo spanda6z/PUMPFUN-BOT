@@ -111,8 +111,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
                           details: dict[str, Any], title: str) -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if not token or _http is None:
-        log.error("Telegram token or HTTP client missing; cannot send buy alert")
-        return
+        raise RuntimeError("Telegram token or HTTP client missing; cannot send buy alert")
     buyer = details["buyer"]
     signature = tx.get("signature", "")
     text = (
@@ -172,17 +171,16 @@ async def process_transaction(tx: dict[str, Any]) -> int:
                    VALUES($1,$2) ON CONFLICT(signature,chat_id) DO NOTHING""",
                 signature, chat_id,
             )
-            delivery = await _pool.fetchrow(
-                """SELECT status FROM buy_alert_deliveries
-                   WHERE signature=$1 AND chat_id=$2""", signature, chat_id
-            )
-            if not delivery or delivery["status"] == "sent":
-                continue
-            await _pool.execute(
+            claimed = await _pool.fetchval(
                 """UPDATE buy_alert_deliveries
-                   SET attempts=attempts+1,status='sending',last_error=NULL
-                   WHERE signature=$1 AND chat_id=$2""", signature, chat_id
+                   SET attempts=attempts+1,status='sending',last_error=NULL,
+                       updated_at=NOW()
+                   WHERE signature=$1 AND chat_id=$2 AND status <> 'sent'
+                     AND (status <> 'sending' OR updated_at < NOW() - INTERVAL '2 minutes')
+                   RETURNING TRUE""", signature, chat_id
             )
+            if not claimed:
+                continue
             try:
                 await _send_buy_alert(
                     chat_id, tx, mint, details, group["title"] or "Token"
