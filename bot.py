@@ -867,6 +867,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if pending and pending.get("user_id") == update.effective_user.id:
             context.chat_data.pop("pending_track", None)
         await query.edit_message_text("Token replacement cancelled.")
+    elif action in {"admin_overview", "admin_orders", "admin_groups", "admin_review"}:
+        if not is_owner(update.effective_user.id):
+            await query.edit_message_text("Not authorized.")
+            return
+        pool = context.application.bot_data["db"]
+        if action == "admin_overview":
+            message = await admin_overview(pool)
+        elif action == "admin_orders":
+            message = await admin_orders(pool)
+        elif action == "admin_groups":
+            message = await admin_groups(pool)
+        else:
+            message = await admin_review(pool)
+        await query.edit_message_text(
+            message, parse_mode="HTML", reply_markup=admin_keyboard(),
+            disable_web_page_preview=True,
+        )
     elif action == "help":
         await query.edit_message_text(HELP_TEXT, parse_mode="HTML", reply_markup=back_keyboard())
 
