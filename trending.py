@@ -129,12 +129,60 @@ async def discover_pump_mints(client: httpx.AsyncClient, limit: int = DEFAULT_LI
     return found
 
 
+def _gecko_pool_mints(payload: dict[str, Any], limit: int = DEFAULT_LIMIT) -> list[str]:
+    """Extract non-quote Solana token mints from GeckoTerminal's new-pools response."""
+    included = {
+        item.get("id"): item.get("attributes") or {}
+        for item in payload.get("included", [])
+        if item.get("type") == "token"
+    }
+    quote_symbols = {"SOL", "WSOL", "USDC", "USDT", "USDS"}
+    quote_mints = {"So11111111111111111111111111111111111111112"}
+    found: list[str] = []
+    seen: set[str] = set()
+    for pool in payload.get("data", []):
+        relationships = pool.get("relationships") or {}
+        for side in ("base_token", "quote_token"):
+            token_ref = (relationships.get(side) or {}).get("data") or {}
+            token = included.get(token_ref.get("id"), {})
+            mint = token.get("address")
+            symbol = str(token.get("symbol") or "").upper()
+            if not mint and token_ref.get("id", "").startswith("solana_"):
+                mint = token_ref["id"][len("solana_"):]
+            if not mint or mint in quote_mints or symbol in quote_symbols:
+                continue
+            if mint not in seen:
+                seen.add(mint)
+                found.append(str(mint))
+                if len(found) >= limit:
+                    return found
+    return found
+
+
+async def discover_gecko_mints(client: httpx.AsyncClient, limit: int = DEFAULT_LIMIT) -> list[str]:
+    """Fallback discovery from GeckoTerminal's keyless Solana new-pools feed."""
+    url = "https://api.geckoterminal.com/api/v2/networks/solana/new_pools"
+    try:
+        response = await client.get(url, params={"page": 1, "include": "base_token,quote_token,dex"})
+        response.raise_for_status()
+        mints = _gecko_pool_mints(response.json(), limit)
+        log.info("GeckoTerminal supplied %d Solana pool token candidates", len(mints))
+        return mints
+    except (httpx.HTTPError, ValueError, TypeError) as exc:
+        log.warning("GeckoTerminal candidate fallback unavailable: %s", exc)
+        return []
+
+
 async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMIT) -> int:
-    """Fetch candidate Pump.fun mints, enrich in DexScreener batches, and upsert snapshots."""
+    """Fetch candidates, enrich them in DexScreener batches, and upsert organic snapshots."""
     timeout = httpx.Timeout(15.0, connect=5.0)
     async with httpx.AsyncClient(timeout=timeout, headers={"User-Agent": "PumpfunBot/1.0"}) as client:
         mints = await discover_pump_mints(client, limit)
         if not mints:
+            log.warning("Pump.fun candidate endpoints returned no mints; trying GeckoTerminal")
+            mints = await discover_gecko_mints(client, limit)
+        if not mints:
+            log.warning("No trending candidates discovered from Pump.fun or GeckoTerminal")
             return 0
         pairs: list[dict[str, Any]] = []
         for offset in range(0, len(mints), 30):
