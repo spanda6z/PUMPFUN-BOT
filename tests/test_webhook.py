@@ -99,3 +99,33 @@ def test_process_transaction_records_observed_trending_buyer(monkeypatch):
     }
     assert asyncio.run(webhook.process_transaction(tx)) == 0
     assert any("INSERT INTO trending_trade_events" in query for query, _ in pool.executed)
+
+def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
+    import webhook
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+    class FakeHTTP:
+        payload = None
+
+        async def post(self, url, json):
+            self.payload = json
+            return FakeResponse()
+
+    client = FakeHTTP()
+    monkeypatch.setattr(webhook, "_http", client)
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    details = {
+        "buyer": "123456789ABCDEFG",
+        "sol_amount": Decimal("0.5"),
+        "token_amount": Decimal("100"),
+    }
+    asyncio.run(webhook._send_buy_alert(
+        -100, {"signature": "sig123"}, "mint<bad>", details, "<b>Group</b>"
+    ))
+    message = client.payload["text"]
+    assert "<b>&lt;b&gt;Group&lt;/b&gt;</b>" in message
+    assert "&lt;bad&gt;" in message
+    assert "<b>Group</b> buy detected" not in message
