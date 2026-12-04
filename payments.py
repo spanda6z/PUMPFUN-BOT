@@ -69,6 +69,8 @@ async def create_promotion_order(
         raise ValueError("Unknown promotion tier")
     if price_lamports <= 0 or lifetime_minutes < 1 or lifetime_minutes > 120:
         raise ValueError("Invalid order amount or lifetime")
+    if not os.getenv("SOLANA_RPC_URL", "").strip():
+        raise PaymentConfigurationError("SOLANA_RPC_URL is not configured")
     cipher = _wallet_cipher()
     keypair = Keypair()
     address = str(keypair.pubkey())
