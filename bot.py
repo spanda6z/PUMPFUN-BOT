@@ -470,7 +470,7 @@ async def admin_orders(pool) -> str:
 
 async def admin_review(pool) -> str:
     orders = await pool.fetch(
-        """SELECT o.id,o.mint,o.status,o.paid_lamports,o.amount_lamports,
+        """SELECT o.id,o.user_id,o.mint,o.status,o.paid_lamports,o.amount_lamports,
                   (SELECT COUNT(*) FROM payments p
                    WHERE p.order_id=o.id AND p.status='late') AS late_payments
            FROM orders o
