@@ -284,7 +284,7 @@ async def payment_watch_job(context) -> None:
         )
         orders = await pool.fetch(
             """SELECT * FROM orders
-               WHERE status IN ('awaiting_payment','underpaid','expired','late_payment_review')
+               WHERE status IN ('awaiting_payment','underpaid','expired','paid','overpaid','late_payment_review')
                  AND expires_at > NOW() - INTERVAL '24 hours'
                ORDER BY created_at ASC LIMIT 100"""
         )
