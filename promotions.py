@@ -32,7 +32,9 @@ async def _reserve_next(pool, tier: str):
                 return None
             active = await conn.fetchval(
                 """SELECT COUNT(*) FROM promotions
-                   WHERE tier=$1 AND status='live' AND ends_at > NOW()""", tier
+                   WHERE tier=$1 AND (
+                     (status='live' AND ends_at > NOW()) OR status='publishing'
+                   )""", tier
             )
             if int(active or 0) >= capacity:
                 return None
@@ -224,9 +226,10 @@ async def promotion_lifecycle_job(context) -> None:
                 except Exception:
                     log.exception("Could not mark expired promotion %s in channel", row["id"])
 
-        for tier in TIERS:
-            promotion = await _reserve_next(pool, tier)
-            if promotion:
-                await _publish_one(context, promotion)
+        if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
+            for tier in TIERS:
+                promotion = await _reserve_next(pool, tier)
+                if promotion:
+                    await _publish_one(context, promotion)
     except Exception:
         log.exception("Promotion lifecycle job failed")
