@@ -214,11 +214,33 @@ async def collect_organic_trending(pool: asyncpg.Pool, limit: int = DEFAULT_LIMI
 
 async def get_organic_leaderboard(pool: asyncpg.Pool, limit: int = 10) -> list[asyncpg.Record]:
     return await pool.fetch(
-        """SELECT mint,name,symbol,price_usd,market_cap_usd,liquidity_usd,
-                  volume_5m,volume_1h,volume_24h,buys_5m,sells_5m,score,dex_url,updated_at
-           FROM trending_snapshots
-           WHERE updated_at > NOW() - INTERVAL '15 minutes'
-           ORDER BY score DESC, volume_1h DESC
+        """WITH buyer_stats AS (
+               SELECT mint, COUNT(*) AS observed_buys_5m,
+                      COUNT(DISTINCT buyer) AS unique_buyers_5m,
+                      MAX(wallet_count)::DOUBLE PRECISION
+                        / NULLIF(COUNT(*), 0) AS top_buyer_share_5m
+               FROM (
+                   SELECT mint,buyer,COUNT(*) AS wallet_count
+                   FROM trending_trade_events
+                   WHERE observed_at > NOW() - INTERVAL '5 minutes'
+                   GROUP BY mint,buyer
+               ) wallet_counts
+               GROUP BY mint
+           )
+           SELECT s.mint,s.name,s.symbol,s.price_usd,s.market_cap_usd,s.liquidity_usd,
+                  s.volume_5m,s.volume_1h,s.volume_24h,s.buys_5m,s.sells_5m,
+                  s.score,s.dex_url,s.updated_at,
+                  COALESCE(b.observed_buys_5m,0) AS observed_buys_5m,
+                  COALESCE(b.unique_buyers_5m,0) AS unique_buyers_5m,
+                  COALESCE(b.top_buyer_share_5m,0) AS top_buyer_share_5m,
+                  (s.score
+                    + LEAST(10.0, 2.0 * LN(1.0 + COALESCE(b.unique_buyers_5m,0)))
+                    - LEAST(12.0, 20.0 * GREATEST(0.0, COALESCE(b.top_buyer_share_5m,0)-0.25))
+                  ) AS adjusted_score
+           FROM trending_snapshots s
+           LEFT JOIN buyer_stats b ON b.mint=s.mint
+           WHERE s.updated_at > NOW() - INTERVAL '15 minutes'
+           ORDER BY adjusted_score DESC, s.volume_1h DESC
            LIMIT $1""",
         max(1, min(limit, 25)),
     )
