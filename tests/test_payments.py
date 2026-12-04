@@ -20,7 +20,8 @@ def test_sol_to_lamports_rejects_non_positive():
         sol_to_lamports(Decimal("0"))
 
 
-def test_finalized_deposit_uses_destination_balance_delta():
+def test_finalized_deposit_uses_destination_balance_delta(monkeypatch):
+    monkeypatch.setenv('SOLANA_RPC_URL', 'https://rpc.example.invalid')
     class FakeResponse:
         def raise_for_status(self):
             pass
@@ -42,7 +43,8 @@ def test_finalized_deposit_uses_destination_balance_delta():
     assert result == (1_000_000_000, 1_800_000_000)
 
 
-def test_finalized_deposit_ignores_failed_or_non_crediting_transaction():
+def test_finalized_deposit_ignores_failed_or_non_crediting_transaction(monkeypatch):
+    monkeypatch.setenv('SOLANA_RPC_URL', 'https://rpc.example.invalid')
     class FakeResponse:
         def __init__(self, result):
             self.result = result
