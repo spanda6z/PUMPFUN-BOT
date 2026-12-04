@@ -176,20 +176,51 @@ async def _finalized_deposit(
     if not tx or not tx.get("meta") or tx["meta"].get("err") is not None:
         return None
     message = (tx.get("transaction") or {}).get("message") or {}
+    meta = tx.get("meta") or {}
+    # A positive balance delta is not sufficient proof of a customer payment:
+    # rent refunds, account closure proceeds, or unrelated credits can also
+    # increase a fresh order wallet. Require an explicit System Program SOL
+    # transfer whose destination is this exact per-order wallet.
+    instructions = list(message.get("instructions") or [])
+    for group in meta.get("innerInstructions") or []:
+        instructions.extend(group.get("instructions") or [])
+
+    transferred = 0
+    for instruction in instructions:
+        parsed = instruction.get("parsed") or {}
+        info = parsed.get("info") or {}
+        if (
+            instruction.get("program") == "system"
+            and parsed.get("type") == "transfer"
+            and info.get("destination") == wallet
+        ):
+            try:
+                amount = int(info.get("lamports") or 0)
+            except (TypeError, ValueError):
+                return None
+            if amount <= 0:
+                return None
+            transferred += amount
+
+    if transferred <= 0:
+        return None
+
     keys = message.get("accountKeys") or []
     addresses = [
         item.get("pubkey") if isinstance(item, dict) else item for item in keys
     ]
     try:
         index = addresses.index(wallet)
-        pre = int((tx.get("meta").get("preBalances") or [])[index])
-        post = int((tx.get("meta").get("postBalances") or [])[index])
+        pre = int((meta.get("preBalances") or [])[index])
+        post = int((meta.get("postBalances") or [])[index])
     except (ValueError, IndexError, TypeError):
         return None
-    delta = post - pre
-    if delta <= 0:
+    # The net wallet credit must cover the explicit transfer. Record the
+    # instruction amount, not the whole balance delta, to avoid crediting
+    # unrelated same-transaction balance changes as customer payment.
+    if post - pre < transferred:
         return None
-    return delta, tx.get("blockTime")
+    return transferred, tx.get("blockTime")
 
 
 async def verify_finalized_refund(
