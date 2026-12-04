@@ -425,9 +425,15 @@ async def admin_overview(pool) -> str:
     groups = await pool.fetchval("SELECT COUNT(*) FROM groups WHERE is_active=TRUE") or 0
     orders = await pool.fetchval("SELECT COUNT(*) FROM orders") or 0
     pending = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status IN ('awaiting_payment','underpaid')") or 0
-    review = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status='overpaid'") or 0
+    review = await pool.fetchval(
+        """SELECT COUNT(*) FROM orders
+           WHERE status IN ('overpaid','late_payment_review')
+              OR (status='expired' AND paid_lamports > 0)
+              OR EXISTS(SELECT 1 FROM payments p
+                        WHERE p.order_id=orders.id AND p.status='late')"""
+    ) or 0
     promo_review = await pool.fetchval(
-        "SELECT COUNT(*) FROM promotions WHERE status IN ('payment_review','publish_uncertain')"
+        "SELECT COUNT(*) FROM promotions WHERE status IN ('payment_review','publish_uncertain','rejected')"
     ) or 0
     live = await pool.fetchval("SELECT COUNT(*) FROM promotions WHERE status='live'") or 0
     paid = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM payments WHERE status='confirmed'") or 0
@@ -435,8 +441,8 @@ async def admin_overview(pool) -> str:
     return (
         "📊 <b>Owner overview</b>\n"
         f"Active tracked groups: {groups}\n"
-        f"Orders: {orders} · Awaiting payment: {pending} · Overpayment review: {review}\n"
-        f"Promotion manual reviews: {promo_review}\n"
+        f"Orders: {orders} · Awaiting payment: {pending} · Payment reviews: {review}\n"
+        f"Promotion manual reviews (incl. rejected): {promo_review}\n"
         f"Live promotions: {live}\n"
         f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL\n"
         f"Verified refunds: {int(refunded) / 1_000_000_000:.4f} SOL"
@@ -488,7 +494,8 @@ async def admin_review(pool) -> str:
             f"CA: <code>{escape(str(row['mint']))}</code>\n"
             f"Paid: {int(row['paid_lamports']) / 1_000_000_000:.4f}/"
             f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL · "
-            f"Late transfers: {row['late_payments']}"
+            f"Late transfers: {row['late_payments']} · User: <code>{row['user_id']}</code>\n"
+            f"Inspect: /order {row['id']}"
         )
     for row in promotions:
         lines.append(
