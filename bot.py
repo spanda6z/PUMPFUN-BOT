@@ -20,7 +20,7 @@ from payments import (
 )
 from promotions import promotion_lifecycle_job
 from telegram.ext import (
-    Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+    Application, CallbackQueryHandler, ChatMemberHandler, CommandHandler, ContextTypes,
     MessageHandler, filters,
 )
 
@@ -1246,7 +1246,7 @@ def main() -> None:
     app.add_handler(CommandHandler("refundrecord", refundrecord_command))
     app.add_handler(CallbackQueryHandler(callbacks))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
-    app.add_handler(MessageHandler(filters.StatusUpdate.MY_CHAT_MEMBER, on_my_chat_member))
+    app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_group_migrate))
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
