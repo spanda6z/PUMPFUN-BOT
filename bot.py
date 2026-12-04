@@ -342,9 +342,9 @@ async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -
 
 async def render_user_promotions(pool, user_id: int) -> str:
     rows = await pool.fetch(
-        """SELECT o.id,o.mint,o.tier,o.duration_hours,o.amount_lamports,o.status,
-                  o.expires_at,o.created_at,p.status AS promotion_status,
-                  p.starts_at,p.ends_at
+        """SELECT o.id,o.mint,o.tier,o.duration_hours,o.amount_lamports,o.paid_lamports,
+                  o.wallet_address,o.status,o.expires_at,o.created_at,
+                  p.status AS promotion_status,p.starts_at,p.ends_at
            FROM orders o LEFT JOIN promotions p ON p.order_id=o.id
            WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 10""",
         user_id,
@@ -356,12 +356,18 @@ async def render_user_promotions(pool, user_id: int) -> str:
         mint = escape(str(row["mint"]))
         tier = escape(str(row["tier"]).title())
         status = escape(str(row["promotion_status"] or row["status"]).replace("_", " ").title())
+        paid = int(row["paid_lamports"] or 0) / 1_000_000_000
+        due = int(row["amount_lamports"]) / 1_000_000_000
         lines.append(
             f"\n<b>{tier}</b> · {status}\n"
             f"CA: <code>{mint}</code>\n"
-            f"Duration: {row['duration_hours']}h · "
-            f"Payment: {int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+            f"Duration: {row['duration_hours']}h · Paid: {paid:.4f}/{due:.4f} SOL"
         )
+        if row["status"] in ("awaiting_payment", "underpaid"):
+            lines.append(f"\nDeposit: <code>{escape(str(row['wallet_address']))}</code>")
+            lines.append(f"\nPayment deadline: {row['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}")
+        if row["status"] == "overpaid":
+            lines.append("\nOverpayment is held for manual review; contact support.")
         if row["ends_at"]:
             lines.append(f"\nEnds: {row['ends_at'].strftime('%Y-%m-%d %H:%M UTC')}")
         elif row["status"] == "awaiting_payment":
@@ -409,13 +415,14 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
 async def admin_overview(pool) -> str:
     groups = await pool.fetchval("SELECT COUNT(*) FROM groups WHERE is_active=TRUE") or 0
     orders = await pool.fetchval("SELECT COUNT(*) FROM orders") or 0
-    pending = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status='awaiting_payment'") or 0
+    pending = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status IN ('awaiting_payment','underpaid')") or 0
+    review = await pool.fetchval("SELECT COUNT(*) FROM orders WHERE status='overpaid'") or 0
     live = await pool.fetchval("SELECT COUNT(*) FROM promotions WHERE status='live'") or 0
     paid = await pool.fetchval("SELECT COALESCE(SUM(lamports),0) FROM payments WHERE status='confirmed'") or 0
     return (
         "📊 <b>Owner overview</b>\n"
         f"Active tracked groups: {groups}\n"
-        f"Orders: {orders} · Awaiting payment: {pending}\n"
+        f"Orders: {orders} · Awaiting payment: {pending} · Overpayment review: {review}\n"
         f"Live promotions: {live}\n"
         f"Confirmed payments: {int(paid) / 1_000_000_000:.4f} SOL"
     )
@@ -423,7 +430,7 @@ async def admin_overview(pool) -> str:
 
 async def admin_orders(pool) -> str:
     rows = await pool.fetch(
-        """SELECT id,mint,tier,status,amount_lamports,created_at
+        """SELECT id,mint,tier,status,amount_lamports,paid_lamports,wallet_address,created_at
            FROM orders ORDER BY created_at DESC LIMIT 10"""
     )
     if not rows:
@@ -433,7 +440,9 @@ async def admin_orders(pool) -> str:
         lines.append(
             f"\n<code>{str(row['id'])[:8]}</code> · {escape(str(row['tier']))} · "
             f"{escape(str(row['status']))}\nCA: <code>{escape(str(row['mint']))}</code>\n"
-            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL"
+            f"Paid: {int(row['paid_lamports']) / 1_000_000_000:.4f}/"
+            f"{int(row['amount_lamports']) / 1_000_000_000:.4f} SOL\n"
+            f"Deposit: <code>{escape(str(row['wallet_address']))}</code>"
         )
     return "\n".join(lines)
 
