@@ -691,6 +691,12 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="HTML", reply_markup=back_keyboard()
         )
     elif action in {"buy_starter", "buy_boost", "buy_premium"}:
+        if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
+            await query.edit_message_text(
+                "Paid checkout is not open yet. Please check back later.",
+                reply_markup=back_keyboard(),
+            )
+            return
         tier = action.removeprefix("buy_")
         mint = context.user_data.get("pending_ca")
         if not mint or not CA_RE.fullmatch(str(mint)):
