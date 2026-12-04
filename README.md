@@ -39,3 +39,23 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## Safety
 
 The schema anticipates encrypted per-order wallet secrets and payment/promotion audit rows. Actual wallet custody, automated settlement, refunds, and sweeping must not be enabled until reviewed and tested on devnet with idempotent reconciliation. Organic and paid feeds remain separate by design.
+
+
+## Implementation progress
+
+### Implemented on `build/full-stack`
+- Async Telegram bot skeleton and DM menu navigation.
+- PostgreSQL connection pool and idempotent SQL migration runner.
+- DexScreener token-pair lookup for Solana mint validation and metadata.
+- Group `/track <mint>`, `/status`, and `/stoptrack` commands with Telegram admin checks.
+- Token-ban check before enabling a tracked mint.
+- GitHub Actions compile/dependency smoke check.
+
+### Not implemented yet
+- Helius webhook receiver, transaction decoding, buy alerts, and deduplication pipeline.
+- Group settings, rate limits, buyer/holder analytics, and admin-loss handling.
+- Organic trending data ingestion/scoring and channel publishing.
+- Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
+- Automated unit/integration tests and end-to-end deployment verification.
+
+Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
