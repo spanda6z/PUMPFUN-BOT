@@ -28,9 +28,9 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## Remaining implementation and verification
 
 1. Finish group tracker hardening and validate against real Pump.fun transaction fixtures. Group-level alert caps, bot-admin-loss pause/resume, and Telegram group migration handling are now implemented.
-2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and paid channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
+2. Improve organic trending: candidate coverage, sell-side wallet matching, coordinated-wallet heuristics, holder growth, and optional organic-channel publishing. Current distinct-wallet counts only cover transactions observed after a mint enters the bounded Helius subscription set.
 3. Complete paid promotions: add-ons, treasury sweep, refunds, and owner reconciliation. Initial tier checkout, unique encrypted deposit wallets, finalized SOL payment detection, partial/over/late payment classification, and customer notifications are implemented but gated off by default.
-4. Expand owner operations with full payment reconciliation/refund/sweep controls and end-to-end tests. Basic admin views, price/slot configuration storage, token bans, promotion removal, and audit logging are implemented.
+4. Expand owner operations with payment reconciliation/refund/sweep controls and end-to-end tests. Basic admin views, price/slot configuration storage, token bans, promotion removal, and audit logging are implemented.
 
 ## When to use Railway
 
@@ -38,7 +38,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 
 ## Safety
 
-The schema anticipates encrypted per-order wallet secrets and payment/promotion audit rows. Actual wallet custody, automated settlement, refunds, and sweeping must not be enabled until reviewed and tested on devnet with idempotent reconciliation. Organic and paid feeds remain separate by design.
+Per-order wallet secrets are encrypted at rest, but automated settlement, refunds, and sweeping must not be enabled until reviewed and tested on devnet with idempotent reconciliation. Organic and paid feeds remain separate by design.
 
 
 ## Implementation progress
@@ -59,9 +59,9 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Configurable per-group alert caps (`/maxalerts`, 0–120/minute), admin-loss pause/resume, and Telegram supergroup migration handling. `/mypromos` now reads the user’s persisted order/promotion history.
 - Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, coordinated-wallet detection, holder growth, and channel publishing remain.
 - Paid promotion checkout foundation: Starter (6h), Boost (12h), Premium (24h), unique per-order Solana deposit wallets, Fernet-encrypted key material, finalized RPC payment reconciliation, idempotent signature recording, 30-minute order windows, partial/over/late payment handling, queued paid promotions, sponsored channel publishing with per-tier slot caps, automatic expiry edits, owner removal of live sponsored posts, and customer status notifications. Checkout is disabled by default; refunds and sweeping are not implemented.
-- Integration tests and end-to-end deployment verification. CI unit tests cover parser behavior, rate-limit admission/retry idempotency, HTML escaping, and organic score/normalization; no live Telegram, PostgreSQL, Helius, or chain integration test has been performed.
+- Integration tests and end-to-end deployment verification. CI unit tests cover buy parsing, rate-limit admission/retry idempotency, finalized SOL deposit parsing, encrypted keypair serialization, exact-mint DexScreener lookup, HTML escaping, and organic score/normalization. No live Telegram, PostgreSQL, Helius, or Solana integration test has been performed.
 
-Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
+Do not deploy this branch to production yet. GitHub Actions compile and unit tests are passing, but no live Telegram/PostgreSQL/Helius/Solana integration test has been performed.
 
 
 ## Organic trending (initial implementation)
@@ -107,7 +107,7 @@ Set `OWNER_TELEGRAM_ID` to the numeric Telegram user ID authorized to administer
 - `/ban <mint> [reason]` and `/unban <mint>` — manage token bans; banning pauses matching group tracking.
 - `/promoremove <promotion-uuid>` — mark a promotion removed.
 
-These settings and admin views do not constitute a functioning checkout. No customer deposit wallets are generated, no payments are accepted or reconciled, and no refunds or treasury sweeps are implemented. Do not advertise or accept paid promotions yet.
+These settings and admin views are not a complete payment operations system. The checkout code can generate encrypted per-order wallets and reconcile finalized deposits when explicitly enabled, but it is disabled by default. Refunds, automated treasury sweeps, key recovery, and independent custody review are not implemented. Do not advertise or accept paid promotions yet.
 
 
 ## Paid promotion checkout foundation (not launch-ready)
