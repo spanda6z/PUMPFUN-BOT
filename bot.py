@@ -125,7 +125,7 @@ async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
             row = await get_group(context.application.bot_data["db"], chat.id)
             current = row["tracked_mint"] if row else None
             await update.effective_message.reply_text(
-                f"Tracked token: <code>{current}</code>" if current else "Usage: /track <Solana token mint>",
+                f"Tracked token: <code>{current}</code>" if current else "Usage: /track <code>Solana token mint</code>",
                 parse_mode="HTML"
             )
             return
@@ -1289,6 +1289,11 @@ async def post_shutdown(application: Application) -> None:
         await pool.close()
 
 
+async def error_handler(update: object, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """Log Telegram update failures with a consistent application-level message."""
+    log.error("Unhandled Telegram update error", exc_info=context.error)
+
+
 def main() -> None:
     token = os.getenv("TELEGRAM_BOT_TOKEN")
     if not token:
@@ -1316,6 +1321,7 @@ def main() -> None:
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_group_migrate))
+    app.add_error_handler(error_handler)
     app.run_polling(allowed_updates=Update.ALL_TYPES)
 
 
