@@ -1,0 +1,218 @@
+"""Paid sponsored-channel publishing and promotion expiry.
+
+Paid placements are always labelled and are never inserted into organic ranking data.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from html import escape
+
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+from market import lookup_token
+
+log = logging.getLogger(__name__)
+TIERS = ("starter", "boost", "premium")
+
+
+async def _reserve_next(pool, tier: str):
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock(hashtext($1))", f"promo-publish:{tier}"
+            )
+            slots = await conn.fetchval(
+                "SELECT value FROM app_settings WHERE key=$1", f"promo_slots_{tier}"
+            )
+            try:
+                capacity = max(0, int(slots)) if slots is not None else 0
+            except (TypeError, ValueError):
+                capacity = 0
+            if capacity == 0:
+                return None
+            active = await conn.fetchval(
+                """SELECT COUNT(*) FROM promotions
+                   WHERE tier=$1 AND status='live' AND ends_at > NOW()""", tier
+            )
+            if int(active or 0) >= capacity:
+                return None
+            return await conn.fetchrow(
+                """UPDATE promotions SET status='publishing',updated_at=NOW(),last_error=NULL
+                   WHERE id=(
+                     SELECT p.id FROM promotions p
+                     JOIN orders o ON o.id=p.order_id
+                     WHERE p.tier=$1 AND p.status='queued' AND o.status='paid'
+                       AND NOT EXISTS(SELECT 1 FROM token_bans b WHERE b.mint=p.mint)
+                     ORDER BY p.created_at ASC
+                     FOR UPDATE OF p SKIP LOCKED LIMIT 1
+                   )
+                   RETURNING id,order_id,mint,tier,ends_at""",
+                tier,
+            )
+
+
+async def _notify_user(bot, user_id: int, text: str) -> None:
+    try:
+        await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+    except Exception:
+        log.exception("Could not notify promotion customer %s", user_id)
+
+
+async def _publish_one(context, promotion) -> None:
+    pool = context.application.bot_data["db"]
+    channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
+    if not channel_id:
+        return
+    try:
+        token = await lookup_token(promotion["mint"])
+    except Exception as exc:
+        log.warning("Market lookup failed for queued promotion %s: %s", promotion["id"], exc)
+        await pool.execute(
+            """UPDATE promotions SET status='queued',last_error=$2,updated_at=NOW()
+               WHERE id=$1 AND status='publishing'""",
+            promotion["id"], str(exc)[:1000],
+        )
+        return
+    if not token:
+        await pool.execute(
+            """UPDATE promotions SET status='rejected',last_error='Token market pair not found',
+               updated_at=NOW() WHERE id=$1 AND status='publishing'""",
+            promotion["id"],
+        )
+        order = await pool.fetchrow(
+            "SELECT user_id FROM orders WHERE id=$1", promotion["order_id"]
+        )
+        if order:
+            await _notify_user(
+                context.bot, order["user_id"],
+                "Your paid promotion could not be published because the token no longer has a verifiable market pair. Please contact support for manual resolution.",
+            )
+        return
+    if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", promotion["mint"]):
+        await pool.execute(
+            """UPDATE promotions SET status='rejected',last_error='Token is owner-banned',
+               updated_at=NOW() WHERE id=$1 AND status='publishing'""",
+            promotion["id"],
+        )
+        return
+    minimum_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
+    liquidity = float(token.get("liquidity_usd") or 0)
+    if liquidity < minimum_liquidity:
+        await pool.execute(
+            """UPDATE promotions SET status='rejected',
+               last_error='Token fell below minimum liquidity at publish time',
+               updated_at=NOW() WHERE id=$1 AND status='publishing'""",
+            promotion["id"],
+        )
+        order = await pool.fetchrow(
+            "SELECT user_id FROM orders WHERE id=$1", promotion["order_id"]
+        )
+        if order:
+            await _notify_user(
+                context.bot, order["user_id"],
+                "Your paid promotion is held because the token no longer meets the minimum liquidity screening. Please contact support for manual resolution.",
+            )
+        return
+
+    name = escape(str(token.get("name") or "Unknown"))
+    symbol = escape(str(token.get("symbol") or "TOKEN"))
+    mint = escape(str(promotion["mint"]))
+    market_url = str(token.get("url") or "")
+    rows = [
+        "🟡 <b>SPONSORED · PROMOTED</b>",
+        f"<b>{name} ({symbol})</b>",
+        f"Liquidity: ${liquidity:,.0f}",
+        f"Market cap/FDV: ${float(token.get('market_cap_usd') or 0):,.0f}",
+        f"CA: <code>{mint}</code>",
+        "<i>Paid placement. This does not affect the organic trending ranking.</i>",
+    ]
+    keyboard = None
+    if market_url.startswith("https://dexscreener.com/solana/"):
+        keyboard = InlineKeyboardMarkup([[
+            InlineKeyboardButton("📈 View chart", url=market_url)
+        ]])
+    try:
+        sent = await context.bot.send_message(
+            chat_id=channel_id, text="\n".join(rows), parse_mode="HTML",
+            reply_markup=keyboard, disable_web_page_preview=True,
+        )
+    except Exception as exc:
+        # Telegram timeouts may happen after the platform accepted the message.
+        # Do not blindly retry and risk duplicate paid posts; send to manual review.
+        await pool.execute(
+            """UPDATE promotions SET status='publish_uncertain',last_error=$2,updated_at=NOW()
+               WHERE id=$1 AND status='publishing'""",
+            promotion["id"], str(exc)[:1000],
+        )
+        owner = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+        if owner.isdigit():
+            await _notify_user(
+                context.bot, int(owner),
+                f"⚠️ Promotion {promotion['id']} has an uncertain Telegram publish result. Check the channel before manually retrying.",
+            )
+        return
+
+    await pool.execute(
+        """UPDATE promotions SET status='live',channel_message_id=$2,
+           starts_at=NOW(),ends_at=NOW()+(
+             SELECT duration_hours * INTERVAL '1 hour'
+             FROM orders WHERE id=$3
+           ),updated_at=NOW(),last_error=NULL
+           WHERE id=$1 AND status='publishing'""",
+        promotion["id"], sent.message_id, promotion["order_id"],
+    )
+    order = await pool.fetchrow(
+        "SELECT user_id FROM orders WHERE id=$1", promotion["order_id"]
+    )
+    if order:
+        await _notify_user(
+            context.bot, order["user_id"],
+            f"✅ Your sponsored promotion for <code>{mint}</code> is now live in the trending channel.",
+        )
+
+
+async def promotion_lifecycle_job(context) -> None:
+    pool = context.application.bot_data.get("db")
+    channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
+    if not pool or not channel_id:
+        return
+    try:
+        # A process crash during Telegram send is ambiguous. Escalate rather than
+        # resending and potentially double-publishing a paid placement.
+        uncertain = await pool.fetch(
+            """UPDATE promotions SET status='publish_uncertain',
+               last_error=COALESCE(last_error,'Publisher stopped during send'),
+               updated_at=NOW()
+               WHERE status='publishing' AND updated_at < NOW()-INTERVAL '5 minutes'
+               RETURNING id"""
+        )
+        owner = os.getenv("OWNER_TELEGRAM_ID", "").strip()
+        if uncertain and owner.isdigit():
+            await _notify_user(
+                context.bot, int(owner),
+                "⚠️ One or more paid promotion publishes have uncertain outcomes. Review promotion IDs: "
+                + ", ".join(str(row["id"]) for row in uncertain[:10]),
+            )
+
+        expired = await pool.fetch(
+            """UPDATE promotions SET status='expired',updated_at=NOW()
+               WHERE status='live' AND ends_at <= NOW()
+               RETURNING id,channel_message_id"""
+        )
+        for row in expired:
+            if row["channel_message_id"]:
+                try:
+                    await context.bot.edit_message_text(
+                        chat_id=channel_id, message_id=row["channel_message_id"],
+                        text="⚪ <b>SPONSORED PROMOTION ENDED</b>\nThis paid placement has expired.",
+                        parse_mode="HTML", reply_markup=None, disable_web_page_preview=True,
+                    )
+                except Exception:
+                    log.exception("Could not mark expired promotion %s in channel", row["id"])
+
+        for tier in TIERS:
+            promotion = await _reserve_next(pool, tier)
+            if promotion:
+                await _publish_one(context, promotion)
+    except Exception:
+        log.exception("Promotion lifecycle job failed")
