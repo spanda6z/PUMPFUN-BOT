@@ -14,18 +14,43 @@ async def lookup_token(mint: str) -> dict | None:
         pairs = response.json()
     if not isinstance(pairs, list) or not pairs:
         return None
-    pairs.sort(key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0), reverse=True)
-    pair = pairs[0]
+
+    # The API returns pools where the mint may be either side of the pair.
+    # Never display the quote token's name/symbol as if it were the requested mint.
+    matching = []
+    for pair in pairs:
+        base = pair.get("baseToken") or {}
+        quote = pair.get("quoteToken") or {}
+        if base.get("address") == mint or quote.get("address") == mint:
+            matching.append(pair)
+    if not matching:
+        return None
+    matching.sort(
+        key=lambda p: float((p.get("liquidity") or {}).get("usd") or 0),
+        reverse=True,
+    )
+    pair = matching[0]
     base = pair.get("baseToken") or {}
     quote = pair.get("quoteToken") or {}
+    is_base = base.get("address") == mint
+    token = base if is_base else quote
+    price_usd = pair.get("priceUsd")
+    market_cap = pair.get("marketCap") or pair.get("fdv") if is_base else None
+    if not is_base:
+        try:
+            price_native = float(pair.get("priceNative") or 0)
+            base_price = float(price_usd or 0)
+            price_usd = base_price / price_native if price_native > 0 else None
+        except (TypeError, ValueError, ZeroDivisionError):
+            price_usd = None
     return {
-        "mint": base.get("address") or mint,
-        "name": base.get("name") or "Unknown",
-        "symbol": base.get("symbol") or "TOKEN",
-        "price_usd": pair.get("priceUsd"),
+        "mint": mint,
+        "name": token.get("name") or "Unknown",
+        "symbol": token.get("symbol") or "TOKEN",
+        "price_usd": price_usd,
         "liquidity_usd": (pair.get("liquidity") or {}).get("usd"),
-        "market_cap_usd": pair.get("marketCap") or pair.get("fdv"),
+        "market_cap_usd": market_cap,
         "url": pair.get("url"),
         "dex_id": pair.get("dexId"),
-        "quote_symbol": quote.get("symbol"),
+        "quote_symbol": (quote if is_base else base).get("symbol"),
     }
