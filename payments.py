@@ -188,7 +188,7 @@ async def reconcile_order(
         signature = item.get("signature")
         if not signature or item.get("err") is not None:
             continue
-        exists = await pool.fetchval("SELECT 1 FROM payments WHERE signature=$1", signature)
+        exists = await pool.fetchval("SELECT 1 FROM payments WHERE signature=$1 AND order_id=$2", signature, order["id"])
         if exists:
             continue
         deposit = await _finalized_deposit(client, signature, order["wallet_address"])
@@ -213,7 +213,7 @@ async def reconcile_order(
                 inserted = await conn.fetchval(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
                        VALUES($1,$2,$3,$4,$5::jsonb,$6)
-                       ON CONFLICT(signature) DO NOTHING
+                       ON CONFLICT(signature,order_id) DO NOTHING
                        RETURNING TRUE""",
                     signature, current["id"], lamports, payment_status,
                     json.dumps({"destination_delta_lamports": lamports}), block_time,
