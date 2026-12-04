@@ -1,4 +1,4 @@
-from trending import normalize_pair, organic_score
+from trending import _gecko_pool_mints, normalize_pair, organic_score
 
 
 def sample_pair():
@@ -66,3 +66,30 @@ def test_organic_score_ignores_any_buyer_or_promotion_metadata():
     pair["topBuyerShare"] = 1.0
     pair["paidPromotion"] = True
     assert organic_score(pair) == baseline
+
+
+
+def test_gecko_terminal_extracts_sol_tokens_and_excludes_quote_assets():
+    payload = {
+        "data": [
+            {
+                "relationships": {
+                    "base_token": {"data": {"id": "solana_tokenA", "type": "token"}},
+                    "quote_token": {"data": {"id": "solana_sol", "type": "token"}},
+                }
+            },
+            {
+                "relationships": {
+                    "base_token": {"data": {"id": "solana_tokenB", "type": "token"}},
+                    "quote_token": {"data": {"id": "solana_usdc", "type": "token"}},
+                }
+            },
+        ],
+        "included": [
+            {"id": "solana_tokenA", "type": "token", "attributes": {"address": "tokenA", "symbol": "AAA"}},
+            {"id": "solana_sol", "type": "token", "attributes": {"address": "So11111111111111111111111111111111111111112", "symbol": "SOL"}},
+            {"id": "solana_tokenB", "type": "token", "attributes": {"address": "tokenB", "symbol": "BBB"}},
+            {"id": "solana_usdc", "type": "token", "attributes": {"address": "usdcMint", "symbol": "USDC"}},
+        ],
+    }
+    assert _gecko_pool_mints(payload) == ["tokenA", "tokenB"]
