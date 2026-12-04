@@ -1,0 +1,221 @@
+"""Pumpfun Bot — Stage 1: async Telegram bot skeleton and DM navigation."""
+from __future__ import annotations
+
+import logging
+import os
+import re
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram.ext import (
+    Application, CallbackQueryHandler, CommandHandler, ContextTypes,
+    MessageHandler, filters,
+)
+
+logging.basicConfig(
+    level=os.getenv("LOG_LEVEL", "INFO"),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("pumpfun_bot")
+
+WELCOME = (
+    "Welcome to Pumpfun Bot! Track every buy on your token, see what's "
+    "trending on Pump.fun, or get your coin promoted."
+)
+CA_RE = re.compile(r"^[1-9A-HJ-NP-Za-km-z]{32,44}$")
+
+HELP_TEXT = (
+    "❓ <b>Help</b>\n"
+    "/start · main menu\n"
+    "/track · track a token in a group\n"
+    "/trending · see what's trending\n"
+    "/promote · buy trending\n"
+    "/mypromos · your promotions\n"
+    "/support · contact the team"
+)
+
+
+def back_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="menu")]])
+
+
+def main_keyboard(bot_username: str) -> InlineKeyboardMarkup:
+    add_url = f"https://t.me/{bot_username}?startgroup=add"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("➕ Add to Group", url=add_url)],
+        [
+            InlineKeyboardButton("🎯 Track a Token", callback_data="track"),
+            InlineKeyboardButton("🔥 Trending", callback_data="trending"),
+        ],
+        [
+            InlineKeyboardButton("💎 Buy Trending", callback_data="promote"),
+            InlineKeyboardButton("📋 My Promotions", callback_data="mypromos"),
+        ],
+        [InlineKeyboardButton("❓ Help", callback_data="help")],
+    ])
+
+
+async def show_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, *, edit: bool = False) -> None:
+    text = WELCOME if not context.user_data.get("welcomed") else "Welcome back!\n\n" + WELCOME
+    context.user_data["welcomed"] = True
+    markup = main_keyboard(context.bot_data.get("bot_username", ""))
+    if edit and update.callback_query:
+        await update.callback_query.edit_message_text(text, reply_markup=markup)
+    elif update.effective_message:
+        await update.effective_message.reply_text(text, reply_markup=markup)
+
+
+async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    # Telegram startgroup deep-link payloads and promotion prefill payloads are handled here.
+    if context.args:
+        payload = context.args[0]
+        if payload.startswith("promote_"):
+            context.user_data["pending_ca"] = payload.removeprefix("promote_")
+            await update.effective_message.reply_text(
+                f"Promotion requested for <code>{context.user_data['pending_ca']}</code>. "
+                "Send /promote to continue.", parse_mode="HTML"
+            )
+            return
+    await show_menu(update, context)
+
+
+async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if update.effective_chat and update.effective_chat.type != "private":
+        await update.effective_message.reply_text("Token tracking will be enabled in the group-tracker stage.")
+        return
+    context.user_data["awaiting_ca"] = "track"
+    await update.effective_message.reply_text(
+        "🎯 <b>Track a Token</b>\nSend me the Solana contract address and I'll check it first.",
+        parse_mode="HTML", reply_markup=back_keyboard()
+    )
+
+
+async def promote_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    context.user_data["awaiting_ca"] = "promote"
+    await update.effective_message.reply_text(
+        "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
+        parse_mode="HTML", reply_markup=back_keyboard()
+    )
+
+
+async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(
+        "🔥 <b>Trending on Pump.fun</b>\nThe organic trending data module is not connected yet.",
+        parse_mode="HTML", reply_markup=back_keyboard()
+    )
+
+
+async def mypromos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    await update.effective_message.reply_text(
+        "📋 <b>My Promotions</b>\nNo promotions yet.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("💎 Buy Trending", callback_data="promote")],
+            [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
+        ]),
+    )
+
+
+async def support_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    support = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
+    msg = f"Contact @{support} for support." if support else "Support contact has not been configured yet."
+    await update.effective_message.reply_text(msg, reply_markup=back_keyboard())
+
+
+async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    text = (update.effective_message.text or "").strip()
+    if not CA_RE.fullmatch(text):
+        return
+    context.user_data["pending_ca"] = text
+    action = context.user_data.pop("awaiting_ca", None)
+    if action == "track":
+        await update.effective_message.reply_text(
+            "✅ That looks like a Solana address. Coin metadata lookup and eligible-group selection "
+            "will be connected in the tracking stage."
+        )
+    elif action == "promote":
+        await update.effective_message.reply_text(
+            "✅ Address received. Coin eligibility checks and promotion checkout will be connected "
+            "in the paid-promotions stage."
+        )
+    else:
+        await update.effective_message.reply_text(
+            "I found a Solana address. Would you like to track it or promote it?",
+            reply_markup=InlineKeyboardMarkup([[
+                InlineKeyboardButton("🎯 Track it", callback_data="track"),
+                InlineKeyboardButton("💎 Promote it", callback_data="promote"),
+            ]]),
+        )
+
+
+async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    action = query.data
+    if action == "menu":
+        await show_menu(update, context, edit=True)
+    elif action == "track":
+        context.user_data["awaiting_ca"] = "track"
+        await query.edit_message_text(
+            "🎯 <b>Track a Token</b>\nSend me the Solana contract address and I'll check it first.",
+            parse_mode="HTML", reply_markup=back_keyboard()
+        )
+    elif action == "promote":
+        context.user_data["awaiting_ca"] = "promote"
+        await query.edit_message_text(
+            "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
+            parse_mode="HTML", reply_markup=back_keyboard()
+        )
+    elif action == "trending":
+        await query.edit_message_text(
+            "🔥 <b>Trending on Pump.fun</b>\nOrganic market data is not connected yet.",
+            parse_mode="HTML", reply_markup=back_keyboard()
+        )
+    elif action == "mypromos":
+        await query.edit_message_text(
+            "📋 <b>My Promotions</b>\nNo promotions yet.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💎 Buy Trending", callback_data="promote")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
+            ]),
+        )
+    elif action == "help":
+        await query.edit_message_text(HELP_TEXT, parse_mode="HTML", reply_markup=back_keyboard())
+
+
+async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    change = update.my_chat_member
+    if not change:
+        return
+    new_status = change.new_chat_member.status
+    if new_status in ("member", "administrator"):
+        await context.bot.send_message(
+            chat_id=change.chat.id,
+            text="👋 Pumpfun Bot is here!\nMake me an admin so I can post buys.\nThen send /track <contract address>."
+        )
+
+
+async def post_init(application: Application) -> None:
+    me = await application.bot.get_me()
+    application.bot_data["bot_username"] = me.username or ""
+    log.info("Started as @%s", me.username)
+
+
+def main() -> None:
+    token = os.getenv("TELEGRAM_BOT_TOKEN")
+    if not token:
+        raise RuntimeError("TELEGRAM_BOT_TOKEN is required")
+    app = Application.builder().token(token).post_init(post_init).build()
+    app.add_handler(CommandHandler("start", start))
+    app.add_handler(CommandHandler("track", track_command))
+    app.add_handler(CommandHandler("trending", trending_command))
+    app.add_handler(CommandHandler("promote", promote_command))
+    app.add_handler(CommandHandler("mypromos", mypromos_command))
+    app.add_handler(CommandHandler("support", support_command))
+    app.add_handler(CallbackQueryHandler(callbacks))
+    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
+    app.add_handler(MessageHandler(filters.StatusUpdate.MY_CHAT_MEMBER, on_my_chat_member))
+    app.run_polling(allowed_updates=Update.ALL_TYPES)
+
+
+if __name__ == "__main__":
+    main()
