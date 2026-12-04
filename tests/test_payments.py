@@ -3,7 +3,9 @@ from decimal import Decimal
 import asyncio
 import pytest
 
-from payments import sol_to_lamports, _finalized_deposit
+from payments import sol_to_lamports, _finalized_deposit, _wallet_cipher
+from cryptography.fernet import Fernet
+from solders.keypair import Keypair
 
 
 def test_sol_to_lamports_exact_precision():
@@ -66,3 +68,12 @@ def test_finalized_deposit_ignores_failed_or_non_crediting_transaction(monkeypat
     }
     assert asyncio.run(_finalized_deposit(FakeClient(failed), "sig", "deposit-wallet")) is None
     assert asyncio.run(_finalized_deposit(FakeClient(no_credit), "sig", "deposit-wallet")) is None
+
+
+def test_solders_keypair_secret_bytes_encrypt_and_decrypt(monkeypatch):
+    monkeypatch.setenv("WALLET_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    cipher = _wallet_cipher()
+    keypair = Keypair()
+    secret = keypair.to_bytes()
+    assert len(secret) == 64
+    assert cipher.decrypt(cipher.encrypt(secret)) == secret
