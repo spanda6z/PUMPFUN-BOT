@@ -28,7 +28,7 @@ python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().d
 ## Remaining implementation and verification
 
 1. Group tracker: admin authorization, one tracked mint per group, replacement confirmation, Helius swap parser, duplicate protection, minimum-buy/rate limits, settings and group migration handling.
-2. Organic trending: normalized DEX/Pump.fun signals, wash-trade/liquidity/age filters, persistent leaderboard edit. Paid orders must never affect organic score.
+2. Organic trending: Pump.fun candidate discovery, DexScreener market-data enrichment, liquidity/age/activity scoring, and a separate DM leaderboard. Paid boosts, profiles, ads, and promotion orders are excluded from the score.
 3. Paid promotions: coin screening, tier/duration/add-on checkout, slot queues, unique order wallets, confirmed payment reconciliation, under/over/late payment handling, refunds, sweep, reminders and expiry.
 4. Owner admin panel, audit trail, analytics and automated tests.
 
@@ -56,14 +56,14 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 - Helius enhanced-webhook receiver with authenticated delivery, buy parsing, per-group minimum threshold, transaction deduplication, and retryable delivery records. Failed Telegram deliveries now return HTTP 503 so Helius can redeliver the event; already-sent group alerts remain idempotent.
 - Automatic Helius webhook creation/update to mirror active tracked mints, once Helius API key, public webhook URL and shared secret are configured.
 - Additional group settings, rate limits, buyer/holder analytics, and admin-loss handling.
-- Organic trending data ingestion/scoring and channel publishing.
+- Organic trending collector and DM leaderboard are implemented in an initial form; broader candidate coverage, wash-trade detection, holder growth, and channel publishing remain.
 - Paid promotion orders, payment verification, encrypted per-order wallets, scheduling, refunds, and owner panel.
-- Integration tests and end-to-end deployment verification. Unit tests cover the current buy parser, but have not yet been run in CI.
+- Integration tests and end-to-end deployment verification. Unit tests cover the buy parser and organic score/normalization, but have not yet been run in CI.
 
 Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
 
 
-## Helius buy-alert receiver (Stage 3)
+## Organic trending (initial implementation)\n\nThe collector polls Pump.fun's public frontend routes for candidate mints, enriches them in batches through DexScreener's Solana token endpoint, and stores market snapshots in `trending_snapshots`. The Telegram Trending menu and `/trending` command show a separate organic leaderboard. Ranking uses only observed market volume, buy/sell counts, and liquidity; paid boost/profile/order data is not fetched or scored. Candidate frontend routes are undocumented and can change without notice. Current screening uses liquidity and pair-age thresholds; wallet-level wash-trade analysis, unique buyer counts, holder growth, and public-channel publishing are not implemented yet.\n\n## Helius buy-alert receiver (Stage 3)
 
 The Helius receiver is a separate ASGI service in `webhook.py`. Deploy the same repository as a second Railway service and override its start command to:
 
