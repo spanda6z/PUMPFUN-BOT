@@ -577,6 +577,33 @@ async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
         mint, reason, update.effective_user.id,
     )
     await pool.execute("UPDATE groups SET is_active=FALSE WHERE tracked_mint=$1", mint)
+    affected_promos = await pool.fetch(
+        """UPDATE promotions p SET
+               status=CASE WHEN p.status='live' THEN 'removed' ELSE 'rejected' END,
+               last_error='Token is owner-banned',updated_at=NOW()
+           FROM orders o
+           WHERE o.id=p.order_id AND p.mint=$1 AND p.status IN ('queued','live')
+           RETURNING p.status,p.channel_message_id,o.user_id""",
+        mint,
+    )
+    channel_id = os.getenv("TRENDING_CHANNEL_ID", "").strip()
+    for promo in affected_promos:
+        if promo["status"] == "removed" and channel_id and promo["channel_message_id"]:
+            try:
+                await context.bot.edit_message_text(
+                    chat_id=channel_id, message_id=promo["channel_message_id"],
+                    text="⚪ <b>SPONSORED PROMOTION REMOVED</b>",
+                    parse_mode="HTML", reply_markup=None, disable_web_page_preview=True,
+                )
+            except Exception:
+                log.exception("Could not remove banned token promotion from channel")
+        try:
+            await context.bot.send_message(
+                chat_id=promo["user_id"],
+                text="Your paid promotion was stopped because the token was blocked by the owner. Please contact support for manual resolution.",
+            )
+        except Exception:
+            log.exception("Could not notify user about banned promotion")
     await pool.execute(
         """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
            VALUES($1,'ban_token',$2,jsonb_build_object('reason',$3))""",
