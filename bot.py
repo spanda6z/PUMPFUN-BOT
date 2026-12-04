@@ -190,31 +190,48 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     if not update.effective_chat or update.effective_chat.type != "private":
         return
     text = (update.effective_message.text or "").strip()
+    action = context.user_data.get("awaiting_ca")
     if not CA_RE.fullmatch(text):
-        if context.user_data.get("awaiting_ca"):
-            await update.effective_message.reply_text("That doesn't look like a Solana address.")
+        if action:
+            await update.effective_message.reply_text("That doesn't look like a Solana address. Please try again.")
         return
     context.user_data["pending_ca"] = text
-    action = context.user_data.pop("awaiting_ca", None)
+    context.user_data.pop("awaiting_ca", None)
+    try:
+        token = await lookup_token(text)
+    except Exception:
+        log.exception("Token lookup failed")
+        await update.effective_message.reply_text("Token lookup is temporarily unavailable. Please retry.")
+        return
+    if not token:
+        await update.effective_message.reply_text("I couldn't find an active Solana trading pair for that address.")
+        return
+    details = (
+        f"<b>{token['name']} ({token['symbol']})</b>\\n"
+        f"Liquidity USD: {float(token.get('liquidity_usd') or 0):,.0f}\\n"
+        f"Market cap/FDV USD: {float(token.get('market_cap_usd') or 0):,.0f}\\n"
+        f"<a href=\"{token['url']}\">View market pair</a>\\n"
+        f"<code>{text}</code>"
+    )
     if action == "track":
         await update.effective_message.reply_text(
-            "✅ That looks like a Solana address. Coin metadata lookup and eligible-group selection "
-            "will be connected in the tracking stage."
+            "✅ Token found. Add me to a group as an admin, then use /track <mint> there.\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True
         )
     elif action == "promote":
         await update.effective_message.reply_text(
-            "✅ Address received. Coin eligibility checks and promotion checkout will be connected "
-            "in the paid-promotions stage."
+            "✅ Token found. Paid promotion checkout is not connected yet.\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True
         )
     else:
         await update.effective_message.reply_text(
-            "I found a Solana address. Would you like to track it or promote it?",
+            "Token found. Would you like to track or promote it?\\n\\n" + details,
+            parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([[
                 InlineKeyboardButton("🎯 Track it", callback_data="track"),
                 InlineKeyboardButton("💎 Promote it", callback_data="promote"),
-            ]]),
+            ]])
         )
-
 
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
