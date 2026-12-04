@@ -5,6 +5,7 @@ Run as a separate Railway service: uvicorn webhook:app --host 0.0.0.0 --port $PO
 from __future__ import annotations
 
 import hmac
+from html import escape
 import logging
 import os
 from decimal import Decimal
@@ -115,12 +116,12 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
     buyer = details["buyer"]
     signature = tx.get("signature", "")
     text = (
-        f"🟢 <b>{title}</b> buy detected\n\n"
+        f"🟢 <b>{escape(str(title))}</b> buy detected\n\n"
         f"💰 <b>{_format_amount(details['sol_amount'])} SOL</b> spent\n"
         f"🪙 {_format_amount(details['token_amount'])} tokens\n"
-        f"👤 <code>{buyer[:5]}…{buyer[-5:]}</code>\n"
-        f"🔎 <a href=\"https://solscan.io/tx/{signature}\">View transaction</a>\n"
-        f"CA: <code>{mint}</code>"
+        f"👤 <code>{escape(str(buyer[:5] + '…' + buyer[-5:]))}</code>\n"
+        f"🔎 <a href=\"https://solscan.io/tx/{escape(str(signature), quote=True)}\">View transaction</a>\n"
+        f"CA: <code>{escape(str(mint))}</code>"
     )
     response = await _http.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
