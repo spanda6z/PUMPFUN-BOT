@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import os
+from html import escape
 import re
 from decimal import Decimal, InvalidOperation
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
@@ -244,14 +245,22 @@ async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
         return "🔥 <b>Organic Pump.fun Trending</b>\nNo qualifying market data yet. Try again shortly."
     lines = ["🔥 <b>Organic Pump.fun Trending</b>", "<i>Ranked by market activity; paid placements are excluded.</i>"]
     for index, row in enumerate(rows, 1):
-        name = row["name"] or row["symbol"] or "Unknown"
+        name = escape(str(row["name"] or row["symbol"] or "Unknown"))
+        symbol = escape(str(row["symbol"] or "TOKEN"))
         volume = float(row["volume_1h"] or 0)
         liquidity = float(row["liquidity_usd"] or 0)
+        mint = escape(str(row["mint"]))
+        dex_url = row["dex_url"] or ""
+        market_link = (
+            f'<a href="{escape(str(dex_url), quote=True)}">Chart</a> · '
+            if str(dex_url).startswith("https://dexscreener.com/solana/")
+            else ""
+        )
         lines.append(
-            f"\n<b>{index}. {name} ({row['symbol'] or 'TOKEN'})</b>\n"
+            f"\n<b>{index}. {name} ({symbol})</b>\n"
             f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\n"
             f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\n"
-            f"<code>{row['mint']}</code>"
+            f"{market_link}<code>{mint}</code>"
         )
     return "\n".join(lines)
 
