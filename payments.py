@@ -284,8 +284,16 @@ async def payment_watch_job(context) -> None:
         )
         orders = await pool.fetch(
             """SELECT * FROM orders
-               WHERE status IN ('awaiting_payment','underpaid','expired','paid','overpaid','late_payment_review')
-                 AND expires_at > NOW() - INTERVAL '24 hours'
+               WHERE expires_at > NOW() - INTERVAL '24 hours'
+                 AND (
+                   (status IN ('awaiting_payment','underpaid')
+                    AND (payment_checked_at IS NULL
+                         OR payment_checked_at < NOW()-INTERVAL '15 seconds'))
+                   OR
+                   (status IN ('expired','paid','overpaid','late_payment_review')
+                    AND (payment_checked_at IS NULL
+                         OR payment_checked_at < NOW()-INTERVAL '5 minutes'))
+                 )
                ORDER BY created_at ASC LIMIT 100"""
         )
         for order in orders:
@@ -293,6 +301,11 @@ async def payment_watch_job(context) -> None:
                 await reconcile_order(pool, client, order)
             except Exception:
                 log.exception("Payment reconciliation failed for order %s", order["id"])
+            finally:
+                await pool.execute(
+                    "UPDATE orders SET payment_checked_at=NOW() WHERE id=$1",
+                    order["id"],
+                )
         # Notify users only when the persisted order status changes; failed
         # Telegram sends remain eligible for retry on the next watcher tick.
         pending_notices = await pool.fetch(
