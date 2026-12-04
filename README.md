@@ -63,7 +63,11 @@ The schema anticipates encrypted per-order wallet secrets and payment/promotion 
 Do not deploy this branch to production yet. CI is added, but no successful workflow run or live Telegram/PostgreSQL test has been verified in this session.
 
 
-## Organic trending (initial implementation)\n\nThe collector polls Pump.fun's public frontend routes for candidate mints, enriches them in batches through DexScreener's Solana token endpoint, and stores market snapshots in `trending_snapshots`. The Telegram Trending menu and `/trending` command show a separate organic leaderboard. Ranking uses only observed market volume, buy/sell counts, and liquidity; paid boost/profile/order data is not fetched or scored. Candidate frontend routes are undocumented and can change without notice. Current screening uses liquidity and pair-age thresholds; wallet-level wash-trade analysis, unique buyer counts, holder growth, and public-channel publishing are not implemented yet.\n\n## Helius buy-alert receiver (Stage 3)
+## Organic trending (initial implementation)
+
+The collector polls Pump.fun's public frontend routes for candidate mints, enriches them in batches through DexScreener's Solana token endpoint, and stores the current leaderboard in `trending_snapshots`. Each refresh is also recorded in `trending_history` (14-day retention) so later scoring work can compare observed market movement over time. Concurrent refresh writes are serialized with a PostgreSQL advisory transaction lock. The Telegram Trending menu and `/trending` command show the organic leaderboard with DexScreener chart links. Ranking uses observed market volume, transaction counts, buy/sell balance, and liquidity; paid boost/profile/order data is not fetched or scored. Candidate frontend routes are undocumented and can change without notice. Wallet-level wash-trade analysis, verified unique buyer counts, holder growth, and public-channel publishing are not implemented yet.
+
+## Helius buy-alert receiver (Stage 3)
 
 The Helius receiver is a separate ASGI service in `webhook.py`. Deploy the same repository as a second Railway service and override its start command to:
 
