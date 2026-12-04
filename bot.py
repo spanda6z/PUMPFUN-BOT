@@ -149,9 +149,16 @@ async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     if member.status not in ("administrator", "creator"):
         await update.effective_message.reply_text("Only group admins can stop tracking.")
         return
-    await context.application.bot_data["db"].execute(
+    pool = context.application.bot_data["db"]
+    await pool.execute(
         "UPDATE groups SET is_active=FALSE,tracked_mint=NULL WHERE chat_id=$1", chat.id
     )
+    try:
+        await sync_helius_webhook(pool)
+    except HeliusConfigError as exc:
+        log.warning("Helius subscription sync skipped after stop: %s", exc)
+    except Exception:
+        log.exception("Helius subscription sync failed after stop")
     await update.effective_message.reply_text("Token tracking stopped.")
 
 
