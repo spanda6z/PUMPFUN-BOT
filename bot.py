@@ -8,6 +8,7 @@ from decimal import Decimal, InvalidOperation
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
+from trending import collect_organic_trending, get_organic_leaderboard
 from helius import sync_helius_webhook, HeliusConfigError
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
@@ -237,12 +238,43 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
-async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await update.effective_message.reply_text(
-        "🔥 <b>Trending on Pump.fun</b>\nThe organic trending data module is not connected yet.",
-        parse_mode="HTML", reply_markup=back_keyboard()
-    )
+async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
+    rows = await get_organic_leaderboard(context.application.bot_data["db"], 10)
+    if not rows:
+        return "🔥 <b>Organic Pump.fun Trending</b>\\nNo qualifying market data yet. Try again shortly."
+    lines = ["🔥 <b>Organic Pump.fun Trending</b>", "<i>Ranked by market activity; paid placements are excluded.</i>"]
+    for index, row in enumerate(rows, 1):
+        name = row["name"] or row["symbol"] or "Unknown"
+        volume = float(row["volume_1h"] or 0)
+        liquidity = float(row["liquidity_usd"] or 0)
+        lines.append(
+            f"\\n<b>{index}. {name} ({row['symbol'] or 'TOKEN'})</b>\\n"
+            f"1h vol: ${volume:,.0f} · Liquidity: ${liquidity:,.0f}\\n"
+            f"Buys/sells (5m): {row['buys_5m']}/{row['sells_5m']}\\n"
+            f"<code>{row['mint']}</code>"
+        )
+    return "\\n".join(lines)
 
+
+async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        count = await collect_organic_trending(context.application.bot_data["db"])
+        if count:
+            log.info("Updated %d organic trending token snapshots", count)
+    except Exception:
+        log.exception("Organic trending refresh failed")
+
+
+async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    try:
+        await collect_organic_trending(context.application.bot_data["db"])
+        message = await render_trending(context)
+    except Exception:
+        log.exception("Could not load organic trending")
+        message = "🔥 <b>Organic Pump.fun Trending</b>\\nMarket data is temporarily unavailable."
+    await update.effective_message.reply_text(
+        message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
+    )
 
 async def mypromos_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await update.effective_message.reply_text(
@@ -327,9 +359,14 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="HTML", reply_markup=back_keyboard()
         )
     elif action == "trending":
+        try:
+            await collect_organic_trending(context.application.bot_data["db"])
+            message = await render_trending(context)
+        except Exception:
+            log.exception("Could not load organic trending from menu")
+            message = "🔥 <b>Organic Pump.fun Trending</b>\\nMarket data is temporarily unavailable."
         await query.edit_message_text(
-            "🔥 <b>Trending on Pump.fun</b>\nOrganic market data is not connected yet.",
-            parse_mode="HTML", reply_markup=back_keyboard()
+            message, parse_mode="HTML", reply_markup=back_keyboard(), disable_web_page_preview=True
         )
     elif action == "mypromos":
         await query.edit_message_text(
@@ -387,6 +424,10 @@ async def post_init(application: Application) -> None:
     pool = await create_pool(database_url)
     await migrate(pool)
     application.bot_data["db"] = pool
+    if application.job_queue:
+        application.job_queue.run_repeating(
+            refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
+        )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
     try:
