@@ -54,15 +54,13 @@ def test_requires_positive_sol_spend():
     assert _buy_details(tx, "mintA") is None
 
 
-def test_uses_native_transfer_fallback():
+def test_does_not_treat_unrelated_native_transfer_as_swap_spend():
     tx = {
         "type": "SWAP", "transactionError": None,
         "tokenTransfers": [{"mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 10}],
         "nativeTransfers": [{"fromUserAccount": "buyer", "toUserAccount": "pool", "amount": 250000000}],
     }
-    result = _buy_details(tx, "mintA")
-    assert result is not None
-    assert result["sol_amount"] == Decimal("0.25")
+    assert _buy_details(tx, "mintA") is None
 
 
 import asyncio
