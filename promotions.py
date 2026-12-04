@@ -211,9 +211,10 @@ async def promotion_lifecycle_job(context) -> None:
             )
 
         expired = await pool.fetch(
-            """UPDATE promotions SET status='expired',updated_at=NOW()
-               WHERE status='live' AND ends_at <= NOW()
-               RETURNING id,channel_message_id"""
+            """UPDATE promotions p SET status='expired',updated_at=NOW()
+               FROM orders o
+               WHERE o.id=p.order_id AND p.status='live' AND p.ends_at <= NOW()
+               RETURNING p.id,p.channel_message_id,o.user_id,p.mint"""
         )
         for row in expired:
             if row["channel_message_id"]:
@@ -225,6 +226,10 @@ async def promotion_lifecycle_job(context) -> None:
                     )
                 except Exception:
                     log.exception("Could not mark expired promotion %s in channel", row["id"])
+            await _notify_user(
+                context.bot, row["user_id"],
+                f"Your sponsored promotion for <code>{escape(str(row['mint']))}</code> has ended.",
+            )
 
         if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
             for tier in TIERS:
