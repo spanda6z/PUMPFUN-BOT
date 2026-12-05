@@ -171,7 +171,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
             return "N/A"
         return f"${number:.8f}".rstrip("0").rstrip(".")
 
-    symbol = str((market or {}).get("symbol") or title or "TOKEN").upper()
+    symbol = str((market or {}).get("symbol") or "TOKEN").upper()
     price_usd = (market or {}).get("price_usd")
     market_cap = (market or {}).get("market_cap_usd")
     liquidity = (market or {}).get("liquidity_usd")
@@ -187,7 +187,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
             pass
 
     change_text = f" ({float(change_1h):+.1f}% 1h)" if change_1h is not None else ""
-    holder_text = " · 🆕 New holder" if details.get("new_holder") else ""
+    holder_text = " · 🆕 First tracked buy" if details.get("new_holder") else ""
     activity = ""
     if details.get("buys_today") is not None:
         activity = (f"\n🔥 Buys today: {int(details['buys_today'])} · "
