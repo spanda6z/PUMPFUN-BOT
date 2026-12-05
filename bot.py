@@ -1066,7 +1066,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if field not in allowed or value not in allowed[field]:
                 await query.edit_message_text("Invalid setting value.")
                 return
-            await pool.execute(f"UPDATE groups SET {field}=$2 WHERE chat_id=$1", chat.id, value)
+            typed_value = Decimal(value) if field in {"min_buy_sol", "whale_threshold_sol"} else int(value) if field == "max_alerts_per_minute" else value
+            await pool.execute(f"UPDATE groups SET {field}=$2 WHERE chat_id=$1", chat.id, typed_value)
         elif len(parts) == 3 and parts[1] in {"promotion_tips","promote_button"} and parts[2] in {"0","1"}:
             field = parts[1]
             await pool.execute(f"UPDATE groups SET {field}=$2 WHERE chat_id=$1", chat.id, parts[2] == "1")
