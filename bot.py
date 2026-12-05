@@ -197,13 +197,6 @@ async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await pool.execute(
         "UPDATE groups SET is_active=FALSE,tracked_mint=NULL WHERE chat_id=$1", chat.id
     )
-    try:
-        await sync_helius_webhook(pool)
-    except HeliusConfigError as exc:
-        log.warning("Helius subscription sync skipped after stop: %s", exc)
-    except Exception:
-        log.exception("Helius subscription sync failed after stop")
-    await update.effective_message.reply_text("Token tracking stopped.")
 
 
 async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -681,11 +674,6 @@ async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
            VALUES($1,'ban_token',$2,jsonb_build_object('reason',$3))""",
         update.effective_user.id, mint, reason,
     )
-    try:
-        await sync_helius_webhook(pool)
-    except Exception:
-        log.exception("Helius sync failed after token ban")
-    await update.effective_message.reply_text(f"Token banned and group tracking paused: <code>{escape(mint)}</code>", parse_mode="HTML")
 
 
 async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
