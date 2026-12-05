@@ -16,6 +16,18 @@ class Pool:
     def __init__(self):
         self.cursor = None
         self.saved = []
+
+    def acquire(self):
+        return self
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    def transaction(self):
+        return self
     async def fetch(self, query, *args):
         return [{"tracked_mint": "mintA"}]
     async def fetchval(self, query, *args):
