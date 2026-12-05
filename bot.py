@@ -30,6 +30,10 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Telegram bot tokens are embedded in Bot API URL paths. HTTPX INFO logs those
+# full URLs, which would disclose the token in Railway logs.
+for _logger_name in ("httpx", "httpcore"):
+    logging.getLogger(_logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("pumpfun_bot")
 
 WELCOME = (
