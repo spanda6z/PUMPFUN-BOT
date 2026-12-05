@@ -129,7 +129,10 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
     ))
     message = client.payload["text"]
     # Missing market data must use an honest generic symbol, not the group title.
-    assert "<b>$TOKEN BUY</b>" in message
+    assert "🥇 | <b>TOKEN</b>" in message
+    assert "<b>TOKEN BUY DETECTED!</b>" in message
+    assert "🟢 <b>TRENDING</b>" not in message
+    assert "TRENDING #1" not in message
     assert "TEST" not in message
     assert "12345…CDEFG" in message
     assert "≈0.5 SOL" in message
