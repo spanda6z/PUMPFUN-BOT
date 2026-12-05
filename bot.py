@@ -243,6 +243,42 @@ async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     await update.effective_message.reply_text(f"Minimum buy alert set to {amount} SOL.")
 
 
+def settings_keyboard(row) -> InlineKeyboardMarkup:
+    min_buy = Decimal(str(row["min_buy_sol"] or "0.1"))
+    whale = Decimal(str(row["whale_threshold_sol"] or "5"))
+    emoji = str(row["buy_emoji"] or "🟢")
+    tips = bool(row["promotion_tips"])
+    promote = bool(row["promote_button"])
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(f"Minimum buy · {min_buy:g} SOL", callback_data="settings:min_menu")],
+        [InlineKeyboardButton(f"Whale threshold · {whale:g} SOL", callback_data="settings:whale_menu")],
+        [InlineKeyboardButton(f"Buy emoji · {emoji}", callback_data="settings:emoji_menu")],
+        [InlineKeyboardButton(f"Promotion tips · {'ON' if tips else 'OFF'}", callback_data=f"settings:promotion_tips:{int(not tips)}")],
+        [InlineKeyboardButton(f"Promote button · {'ON' if promote else 'OFF'}", callback_data=f"settings:promote_button:{int(not promote)}")],
+        [InlineKeyboardButton(f"Alert cap · {row['max_alerts_per_minute']}/min", callback_data="settings:rate_menu")],
+    ])
+
+
+async def settings_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /settings inside the group you want to configure.")
+        return
+    member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+    if member.status not in ("administrator", "creator"):
+        await update.effective_message.reply_text("Only group admins can change buy-bot settings.")
+        return
+    pool = context.application.bot_data["db"]
+    row = await get_group(pool, chat.id)
+    if not row:
+        await save_group(pool, chat.id, chat.title or str(chat.id), update.effective_user.id)
+        row = await get_group(pool, chat.id)
+    await update.effective_message.reply_text(
+        "⚙️ <b>Buy Bot Settings</b>\\nChanges apply to this group only.",
+        parse_mode="HTML", reply_markup=settings_keyboard(row),
+    )
+
+
 async def maxalerts_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     chat = update.effective_chat
     if not chat or chat.type == "private":
@@ -996,6 +1032,52 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
             parse_mode="HTML", reply_markup=back_keyboard()
         )
+    elif action.startswith("settings:"):
+        chat = update.effective_chat
+        if not chat or chat.type == "private":
+            await query.edit_message_text("Open /settings inside the group you want to configure.")
+            return
+        member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
+        if member.status not in ("administrator", "creator"):
+            await query.answer("Only group admins can change these settings.", show_alert=True)
+            return
+        pool = context.application.bot_data["db"]
+        parts = action.split(":")
+        if len(parts) == 2 and parts[1] in {"min_menu", "whale_menu", "emoji_menu", "rate_menu"}:
+            menus = {
+                "min_menu": ("Choose minimum buy size", [("0.05 SOL","0.05"),("0.1 SOL","0.1"),("0.5 SOL","0.5"),("1 SOL","1"),("2 SOL","2")], "min_buy_sol"),
+                "whale_menu": ("Choose whale threshold", [("2 SOL","2"),("5 SOL","5"),("10 SOL","10"),("25 SOL","25"),("50 SOL","50")], "whale_threshold_sol"),
+                "emoji_menu": ("Choose buy alert emoji", [("🟢","🟢"),("🟩","🟩"),("💚","💚"),("🐸","🐸"),("🚀","🚀")], "buy_emoji"),
+                "rate_menu": ("Choose alert cap per minute", [("5","5"),("10","10"),("20","20"),("30","30"),("60","60"),("120","120"),("Off","0")], "max_alerts_per_minute"),
+            }
+            title, options, field = menus[parts[1]]
+            buttons = [[InlineKeyboardButton(label, callback_data=f"settings:set:{field}:{value}")] for label,value in options]
+            buttons.append([InlineKeyboardButton("⬅️ Settings", callback_data="settings:home")])
+            await query.edit_message_text(title, reply_markup=InlineKeyboardMarkup(buttons))
+            return
+        if len(parts) == 4 and parts[1] == "set":
+            field, value = parts[2], parts[3]
+            allowed = {
+                "min_buy_sol": {"0.05","0.1","0.5","1","2"},
+                "whale_threshold_sol": {"2","5","10","25","50"},
+                "buy_emoji": {"🟢","🟩","💚","🐸","🚀"},
+                "max_alerts_per_minute": {"0","5","10","20","30","60","120"},
+            }
+            if field not in allowed or value not in allowed[field]:
+                await query.edit_message_text("Invalid setting value.")
+                return
+            await pool.execute(f"UPDATE groups SET {field}=$2 WHERE chat_id=$1", chat.id, value)
+        elif len(parts) == 3 and parts[1] in {"promotion_tips","promote_button"} and parts[2] in {"0","1"}:
+            field = parts[1]
+            await pool.execute(f"UPDATE groups SET {field}=$2 WHERE chat_id=$1", chat.id, parts[2] == "1")
+        elif action != "settings:home":
+            await query.edit_message_text("Unknown setting. Use /settings to reopen the panel.")
+            return
+        row = await get_group(pool, chat.id)
+        await query.edit_message_text(
+            "⚙️ <b>Buy Bot Settings</b>\\nChanges apply to this group only.",
+            parse_mode="HTML", reply_markup=settings_keyboard(row),
+        )
     elif action == "track_continue":
         mint = context.user_data.get("verified_track_token")
         if not mint or not CA_RE.fullmatch(str(mint)):
@@ -1397,6 +1479,7 @@ def main() -> None:
     app.add_handler(CommandHandler("status", status_command))
     app.add_handler(CommandHandler("minbuy", minbuy_command))
     app.add_handler(CommandHandler("maxalerts", maxalerts_command))
+    app.add_handler(CommandHandler("settings", settings_command))
     app.add_handler(CommandHandler("trending", trending_command))
     app.add_handler(CommandHandler("promote", promote_command))
     app.add_handler(CommandHandler("mypromos", mypromos_command))
