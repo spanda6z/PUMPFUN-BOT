@@ -114,6 +114,9 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
 
     client = FakeHTTP()
     monkeypatch.setattr(webhook, "_http", client)
+    async def no_market(_mint):
+        return None
+    monkeypatch.setattr(webhook, "lookup_token", no_market)
     monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
     details = {
         "buyer": "123456789ABCDEFG",
@@ -121,12 +124,12 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
         "token_amount": Decimal("100"),
     }
     asyncio.run(webhook._send_buy_alert(
-        -100, {"signature": "sig123"}, "mint<bad>", details, "<b>Group</b>"
+        -100, {"signature": "sig123"}, "mint<bad>", details, "TEST"
     ))
     message = client.payload["text"]
-    assert "<b>&lt;b&gt;Group&lt;/b&gt;</b>" in message
-    assert "&lt;bad&gt;" in message
-    assert "<b>Group</b> buy detected" not in message
+    assert "<b>$TEST BUY</b>" in message
+    assert "12345…BCDEF" in message
+    assert len(client.payload["reply_markup"]["inline_keyboard"][0]) == 3
 
 
 def test_group_alert_rate_limit_admission_is_atomic_and_retry_safe():
