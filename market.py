@@ -50,6 +50,8 @@ async def lookup_token(mint: str) -> dict | None:
         "price_usd": price_usd,
         "liquidity_usd": (pair.get("liquidity") or {}).get("usd"),
         "market_cap_usd": market_cap,
+        "volume_24h": (pair.get("volume") or {}).get("h24"),
+        "price_change_1h": (pair.get("priceChange") or {}).get("h1"),
         "url": pair.get("url"),
         "dex_id": pair.get("dexId"),
         "quote_symbol": (quote if is_base else base).get("symbol"),
