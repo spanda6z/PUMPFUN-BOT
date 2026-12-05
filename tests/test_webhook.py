@@ -183,3 +183,68 @@ def test_group_alert_rate_limit_admission_is_atomic_and_retry_safe():
         assert not await webhook._allow_group_alert(pool, "sig2", -100, 1)
 
     asyncio.run(run())
+
+
+def test_pump_fun_bonding_curve_uses_structured_swap_input():
+    tx = {
+        "type": "SWAP",
+        "source": "PUMP_FUN",
+        "transactionError": None,
+        "feePayer": "buyer",
+        "fee": 10000,
+        "tokenTransfers": [{
+            "mint": "mintA", "toUserAccount": "buyer", "tokenAmount": "123.45"
+        }],
+        # Balance delta includes the network fee and account setup costs;
+        # swap input isolates the actual SOL side of the trade.
+        "accountData": [{
+            "account": "buyer", "nativeBalanceChange": -525010000
+        }],
+        "events": {
+            "swap": {
+                "nativeInput": {"account": "buyer", "amount": -500000000}
+            }
+        },
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is not None
+    assert result["buyer"] == "buyer"
+    assert result["sol_amount"] == Decimal("0.5")
+    assert result["token_amount"] == Decimal("123.45")
+
+
+def test_pumpswap_buy_accepts_positive_native_input_amount():
+    tx = {
+        "type": "BUY",
+        "source": "PUMP_AMM",
+        "transactionError": None,
+        "tokenTransfers": [{
+            "mint": "mintA", "toUserAccount": "buyer", "tokenAmount": "42"
+        }],
+        "events": {
+            "swap": {
+                "nativeInput": {"account": "buyer", "amount": 250000000}
+            }
+        },
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is not None
+    assert result["sol_amount"] == Decimal("0.25")
+    assert result["token_amount"] == Decimal("42")
+
+
+def test_ignores_swap_input_belonging_to_another_wallet():
+    tx = {
+        "type": "SWAP",
+        "transactionError": None,
+        "tokenTransfers": [{
+            "mint": "mintA", "toUserAccount": "buyer", "tokenAmount": 42
+        }],
+        "events": {
+            "swap": {
+                "nativeInput": {"account": "other-wallet", "amount": 250000000}
+            }
+        },
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is None
