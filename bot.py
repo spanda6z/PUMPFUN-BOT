@@ -13,7 +13,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
-from helius import poll_helius_job
+from helius_poll import poll_helius_job
 from payments import (
     configured_price, create_promotion_order, payment_watch_job,
     PaymentConfigurationError, sol_to_lamports, verify_finalized_refund,
