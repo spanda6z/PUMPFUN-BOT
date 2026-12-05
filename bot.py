@@ -110,12 +110,6 @@ async def enable_group_tracking(
     pool = context.application.bot_data["db"]
     await save_group(pool, chat_id, title, user_id)
     await set_tracked_token(pool, chat_id, mint)
-    try:
-        await sync_helius_webhook(pool)
-    except HeliusConfigError as exc:
-        log.warning("Helius subscription sync skipped: %s", exc)
-    except Exception:
-        log.exception("Helius subscription sync failed; tracked token remains saved")
 
 
 async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1230,10 +1224,6 @@ async def on_group_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await conn.execute("DELETE FROM buy_alert_deliveries WHERE chat_id=$1", old_id)
             await conn.execute("DELETE FROM alert_rate_events WHERE chat_id=$1", old_id)
             await conn.execute("DELETE FROM groups WHERE chat_id=$1", old_id)
-    try:
-        await sync_helius_webhook(pool)
-    except Exception:
-        log.exception("Could not sync Helius subscriptions after group migration")
 
 
 async def post_init(application: Application) -> None:
