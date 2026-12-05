@@ -283,6 +283,13 @@ async def verify_finalized_refund(
     return tx.get("blockTime")
 
 
+def _late_payment_review_status(current_status: str) -> str:
+    """Late deposits must not downgrade an order already fully paid."""
+    if current_status in {"paid", "overpaid"}:
+        return current_status
+    return "late_payment_review"
+
+
 async def reconcile_order(
     pool: asyncpg.Pool, client: httpx.AsyncClient, order: asyncpg.Record,
 ) -> int:
@@ -331,10 +338,12 @@ async def reconcile_order(
                 if not inserted:
                     continue
                 if late:
-                    await conn.execute(
-                        """UPDATE orders SET status='late_payment_review',updated_at=NOW()
-                           WHERE id=$1""", current["id"]
-                    )
+                    late_status = _late_payment_review_status(current["status"])
+                    if late_status == "late_payment_review":
+                        await conn.execute(
+                            """UPDATE orders SET status='late_payment_review',updated_at=NOW()
+                               WHERE id=$1""", current["id"]
+                        )
                     added += 1
                     continue
                 total = int(current["paid_lamports"]) + lamports
