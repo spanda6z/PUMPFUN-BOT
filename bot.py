@@ -335,16 +335,6 @@ async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         log.exception("Organic trending refresh failed")
 
 
-async def sync_trending_webhook_job(context: ContextTypes.DEFAULT_TYPE) -> None:
-    try:
-        await sync_helius_webhook(context.application.bot_data["db"])
-    except HeliusConfigError:
-        # Helius is optional in local development and staging.
-        return
-    except Exception:
-        log.exception("Could not synchronize organic trending webhook addresses")
-
-
 async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await collect_organic_trending(context.application.bot_data["db"])
