@@ -83,20 +83,30 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
     if not received:
         return None
 
-    # The recipient of the acquired token is the buyer. Prefer its native
-    # balance delta; Helius reports lamport deltas in accountData.
+    # The recipient of the acquired token is the buyer. Helius' structured
+    # swap event is the best source for the actual swap input; account balance
+    # deltas are a fallback because they can also include rent/other movements.
     buyer = received[0]["toUserAccount"]
-    account_rows = tx.get("accountData") or []
-    balance_row = next(
-        (row for row in account_rows if row.get("account") == buyer
-         or row.get("userAccount") == buyer),
-        None,
-    )
     lamports_out = 0
-    if balance_row:
-        delta = int(balance_row.get("nativeBalanceChange") or 0)
-        fee = int(tx.get("fee") or 0) if buyer == tx.get("feePayer") else 0
-        lamports_out = max(0, -delta - fee)
+    swap = ((tx.get("events") or {}).get("swap") or {})
+    native_input = swap.get("nativeInput") or {}
+    if isinstance(native_input, dict):
+        input_account = native_input.get("account")
+        input_amount = native_input.get("amount")
+        if input_account in (None, buyer) and input_amount is not None:
+            lamports_out = abs(int(input_amount))
+
+    if lamports_out <= 0:
+        account_rows = tx.get("accountData") or []
+        balance_row = next(
+            (row for row in account_rows if row.get("account") == buyer
+             or row.get("userAccount") == buyer),
+            None,
+        )
+        if balance_row:
+            delta = int(balance_row.get("nativeBalanceChange") or 0)
+            fee = int(tx.get("fee") or 0) if buyer == tx.get("feePayer") else 0
+            lamports_out = max(0, -delta - fee)
 
     # Do not infer trade spend from generic nativeTransfers: rent, tips,
     # and unrelated SOL transfers can otherwise be misreported as a buy.
