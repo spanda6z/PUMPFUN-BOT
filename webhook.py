@@ -18,6 +18,8 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException, Request
 
 from db import create_pool, migrate
+from market import lookup_token
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 load_dotenv()
 
@@ -143,20 +145,80 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if not token or _http is None:
         raise RuntimeError("Telegram token or HTTP client missing; cannot send buy alert")
-    buyer = details["buyer"]
-    signature = tx.get("signature", "")
-    text = (
-        f"🟢 <b>{escape(str(title))}</b> buy detected\n\n"
-        f"💰 <b>{_format_amount(details['sol_amount'])} SOL</b> spent\n"
-        f"🪙 {_format_amount(details['token_amount'])} tokens\n"
-        f"👤 <code>{escape(str(buyer[:5] + '…' + buyer[-5:]))}</code>\n"
-        f"🔎 <a href=\"https://solscan.io/tx/{escape(str(signature), quote=True)}\">View transaction</a>\n"
-        f"CA: <code>{escape(str(mint))}</code>"
-    )
+    buyer = str(details["buyer"])
+    signature = str(tx.get("signature", ""))
+    market = None
+    try:
+        market = await lookup_token(mint)
+    except Exception:
+        log.warning("Market enrichment unavailable for mint %s", mint, exc_info=True)
+
+    def money(value: Any) -> str:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "N/A"
+        if number >= 1_000_000:
+            return f"${number / 1_000_000:.2f}M"
+        if number >= 1_000:
+            return f"${number / 1_000:.1f}K"
+        return f"${number:,.2f}"
+
+    def price(value: Any) -> str:
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            return "N/A"
+        return f"${number:.8f}".rstrip("0").rstrip(".")
+
+    symbol = str((market or {}).get("symbol") or title or "TOKEN").upper()
+    price_usd = (market or {}).get("price_usd")
+    market_cap = (market or {}).get("market_cap_usd")
+    liquidity = (market or {}).get("liquidity_usd")
+    change_1h = (market or {}).get("price_change_1h")
+    volume_24h = (market or {}).get("volume_24h")
+    token_amount = Decimal(str(details["token_amount"]))
+    sol_amount = Decimal(str(details["sol_amount"]))
+    est_usd = None
+    if price_usd is not None:
+        try:
+            est_usd = float(token_amount) * float(price_usd)
+        except (TypeError, ValueError):
+            pass
+
+    change_text = f" ({float(change_1h):+.1f}% 1h)" if change_1h is not None else ""
+    holder_text = " · 🆕 New holder" if details.get("new_holder") else ""
+    activity = ""
+    if details.get("buys_today") is not None:
+        activity = (f"\n🔥 Buys today: {int(details['buys_today'])} · "
+                    f"Volume: {_format_amount(Decimal(str(details['volume_today_sol'])))} SOL")
+    usd_text = f" (~{money(est_usd)})" if est_usd is not None else ""
+    lines = [
+        f"🟢🟢🟢🟢🟢 <b>${escape(symbol)} BUY</b>",
+        "",
+        f"💵 <b>{_format_amount(sol_amount)} SOL</b>{usd_text}",
+        f"🪙 {_format_amount(token_amount)} {escape(symbol)}",
+        f"💲 Price: {price(price_usd)}",
+        f"📈 Market cap: {money(market_cap)}{change_text}",
+        f"💧 Liquidity: {money(liquidity)}",
+        f"👤 <code>{escape(buyer[:5] + '…' + buyer[-5:])}</code>{holder_text}",
+    ]
+    if volume_24h is not None:
+        lines.append(f"📊 24h volume: {money(volume_24h)}")
+    if activity:
+        lines.extend(["", activity])
+    text = "\n".join(lines)
+    chart_url = (market or {}).get("url") or f"https://dexscreener.com/solana/{mint}"
+    buy_url = f"https://jup.ag/swap/SOL-{mint}"
+    keyboard = InlineKeyboardMarkup([[
+        InlineKeyboardButton("🧾 Tx", url=f"https://solscan.io/tx/{signature}"),
+        InlineKeyboardButton("📊 Chart", url=chart_url),
+        InlineKeyboardButton("🛒 Buy", url=buy_url),
+    ]])
     response = await _http.post(
         f"https://api.telegram.org/bot{token}/sendMessage",
         json={"chat_id": chat_id, "text": text, "parse_mode": "HTML",
-              "disable_web_page_preview": True},
+              "disable_web_page_preview": True, "reply_markup": keyboard.to_dict()},
     )
     response.raise_for_status()
 
@@ -206,6 +268,10 @@ async def process_transaction(tx: dict[str, Any]) -> int:
         )
         if not groups:
             continue
+        details["new_holder"] = not await _pool.fetchval(
+            """SELECT EXISTS(SELECT 1 FROM seen_transactions
+               WHERE mint=$1 AND buyer=$2)""", mint, details["buyer"]
+        )
         await _pool.execute(
             """INSERT INTO seen_transactions
                (signature,mint,buyer,sol_amount,token_amount)
@@ -214,6 +280,13 @@ async def process_transaction(tx: dict[str, Any]) -> int:
             signature, mint, details["buyer"], details["sol_amount"],
             details["token_amount"],
         )
+        activity = await _pool.fetchrow(
+            """SELECT COUNT(*) AS buys, COALESCE(SUM(sol_amount),0) AS volume
+               FROM seen_transactions
+               WHERE mint=$1 AND created_at >= date_trunc('day', NOW())""", mint
+        )
+        details["buys_today"] = activity["buys"] if activity else None
+        details["volume_today_sol"] = activity["volume"] if activity else None
         for group in groups:
             if details["sol_amount"] < Decimal(str(group["min_buy_sol"])):
                 continue
