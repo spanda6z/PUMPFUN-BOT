@@ -248,3 +248,37 @@ def test_ignores_swap_input_belonging_to_another_wallet():
     }
     result = _buy_details(tx, "mintA")
     assert result is None
+
+
+def test_wallet_balance_fallback_is_marked_as_estimate():
+    tx = {
+        "type": "SWAP",
+        "transactionError": None,
+        "feePayer": "buyer",
+        "fee": 5000,
+        "accountData": [{"account": "buyer", "nativeBalanceChange": -100005000}],
+        "tokenTransfers": [{
+            "mint": "mintA", "toUserAccount": "buyer", "tokenAmount": "10"
+        }],
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is not None
+    assert result["sol_amount"] == Decimal("0.1")
+    assert result["sol_amount_source"] == "wallet_balance_delta_estimate"
+
+
+def test_structured_swap_input_is_marked_exact_source():
+    tx = {
+        "type": "BUY",
+        "transactionError": None,
+        "tokenTransfers": [{
+            "mint": "mintA", "toUserAccount": "buyer", "tokenAmount": "10"
+        }],
+        "events": {"swap": {
+            "nativeInput": {"account": "buyer", "amount": "125000000"}
+        }},
+    }
+    result = _buy_details(tx, "mintA")
+    assert result is not None
+    assert result["sol_amount"] == Decimal("0.125")
+    assert result["sol_amount_source"] == "swap_event"
