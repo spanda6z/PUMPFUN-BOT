@@ -206,6 +206,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
         return f"${number:.8f}".rstrip("0").rstrip(".")
 
     symbol = str((market or {}).get("symbol") or "TOKEN").upper()
+    token_name = str((market or {}).get("name") or symbol)
     price_usd = (market or {}).get("price_usd")
     market_cap = (market or {}).get("market_cap_usd")
     liquidity = (market or {}).get("liquidity_usd")
@@ -221,29 +222,34 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
             pass
 
     change_text = f" ({float(change_1h):+.1f}% 1h)" if change_1h is not None else ""
-    holder_text = " · 🆕 First tracked buy" if details.get("new_holder") else ""
+    holder_text = " · 🆕 New Holder" if details.get("new_holder") else ""
     activity = ""
     if details.get("buys_today") is not None:
-        activity = (f"\n🔥 Buys today: {int(details['buys_today'])} · "
+        activity = (f"\\n🔥 Buys today: {int(details['buys_today'])} · "
                     f"Volume: {_format_amount(Decimal(str(details['volume_today_sol'])))} SOL")
     usd_text = f" (~{money(est_usd)})" if est_usd is not None else ""
+    # Keep the full token name prominent; the ticker is supplementary.
+    # All market fields remain explicitly unavailable when enrichment is missing.
     lines = [
-        f"🟢🟢🟢🟢🟢 <b>${escape(symbol)} BUY</b>",
+        f"🥇 | <b>{escape(token_name)}</b> · <code>{escape(symbol)}</code>",
+        "",
+        f"🚨 <b>{escape(token_name)} BUY DETECTED!</b>",
+        "👑",
         "",
         (f"💵 <b>{_format_amount(sol_amount)} SOL</b>{usd_text}"
          if details.get("sol_amount_source") != "wallet_balance_delta_estimate"
          else f"💵 <b>≈{_format_amount(sol_amount)} SOL</b>{usd_text}"),
         f"🪙 {_format_amount(token_amount)} {escape(symbol)}",
-        f"💲 Price: {price(price_usd)}",
-        f"📈 Market cap: {money(market_cap)}{change_text}",
-        f"💧 Liquidity: {money(liquidity)}",
-        f"👤 <code>{escape(buyer[:5] + '…' + buyer[-5:])}</code>{holder_text}",
+        f"🔷 <code>{escape(buyer[:5] + '…' + buyer[-5:])}</code> | <a href=\"https://solscan.io/tx/{escape(signature, quote=True)}\">Txn</a>{holder_text}",
+        f"🔼 Market Cap: {money(market_cap)}{change_text}",
     ]
+    if details.get("is_trending"):
+        lines.append("🟢 <b>TRENDING</b>")
     if volume_24h is not None:
-        lines.append(f"📊 24h volume: {money(volume_24h)}")
+        lines.append(f"📊 24h Volume: {money(volume_24h)}")
     if activity:
-        lines.extend(["", activity])
-    text = "\n".join(lines)
+        lines.append(activity)
+    text = "\\n".join(lines)
     chart_url = (market or {}).get("url") or f"https://dexscreener.com/solana/{mint}"
     buy_url = f"https://jup.ag/swap/SOL-{mint}"
     keyboard = InlineKeyboardMarkup([[
@@ -364,6 +370,7 @@ async def process_transaction(tx: dict[str, Any]) -> int:
                  WHERE mint=$1 AND updated_at > NOW() - INTERVAL '15 minutes'
                )""", mint
         )
+        details["is_trending"] = bool(is_trending)
         if is_trending:
             await _pool.execute(
                 """INSERT INTO trending_trade_events
