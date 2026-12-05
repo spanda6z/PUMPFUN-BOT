@@ -116,18 +116,20 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_menu(update, context)
 
 
-async def sync_webhook_safely(pool, reason: str) -> None:
+async def sync_webhook_safely(pool, reason: str) -> str | None:
     """Keep one shared Helius enhanced webhook aligned with active subscriptions."""
     if not os.getenv("HELIUS_API_KEY", "").strip():
         log.warning("Helius webhook sync skipped after %s: HELIUS_API_KEY is not configured", reason)
-        return
+        return None
     try:
         result = await sync_helius_webhook(pool)
         log.info("Helius webhook synchronized after %s: %s", reason, result)
+        return result
     except HeliusConfigError as exc:
         log.warning("Helius webhook is not configured: %s", exc)
-    except Exception:
-        log.exception("Helius webhook synchronization failed after %s", reason)
+    except Exception as exc:
+        log.error("Helius webhook synchronization failed after %s: %s", reason, exc, exc_info=True)
+    return None
 
 
 async def sync_helius_webhook_job(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1508,8 +1510,11 @@ async def post_init(application: Application) -> None:
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
     if os.getenv("HELIUS_API_KEY", "").strip() and os.getenv("HELIUS_WEBHOOK_URL", "").strip():
-        await sync_webhook_safely(pool, "startup")
-        log.info("Helius shared enhanced-webhook mode configured")
+        webhook_id = await sync_webhook_safely(pool, "startup")
+        if webhook_id:
+            log.info("Helius shared enhanced-webhook mode active")
+        else:
+            log.error("Helius API key and endpoint are set, but webhook subscription is NOT active")
     elif os.getenv("HELIUS_API_KEY", "").strip():
         log.warning("HELIUS_WEBHOOK_URL is not configured; using legacy per-mint polling")
     else:
