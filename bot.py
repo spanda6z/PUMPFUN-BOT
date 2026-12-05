@@ -1247,6 +1247,11 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         )
         return
     if new_status == "administrator":
+        # Register newly added groups so an admin can select them from the DM setup flow.
+        await save_group(
+            pool, change.chat.id, change.chat.title or str(change.chat.id),
+            change.from_user.id,
+        )
         await pool.execute(
             """UPDATE groups SET is_active=(tracked_mint IS NOT NULL),title=$2
                WHERE chat_id=$1""", change.chat.id, change.chat.title or str(change.chat.id)
