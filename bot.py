@@ -1475,12 +1475,36 @@ async def on_group_migrate(update: Update, context: ContextTypes.DEFAULT_TYPE) -
             await conn.execute("DELETE FROM groups WHERE chat_id=$1", old_id)
 
 
+POLLING_LEADER_LOCK_ID = 72419033
+
+
+async def acquire_polling_leadership(pool):
+    """Hold a PostgreSQL session lock so overlapping Railway replicas cannot poll Telegram."""
+    connection = await pool.acquire()
+    try:
+        acquired = await connection.fetchval(
+            "SELECT pg_try_advisory_lock($1)", POLLING_LEADER_LOCK_ID
+        )
+    except Exception:
+        await pool.release(connection)
+        raise
+    if not acquired:
+        await pool.release(connection)
+        raise RuntimeError(
+            "Another bot instance already owns Telegram polling; refusing to start a second poller"
+        )
+    return connection
+
+
 async def post_init(application: Application) -> None:
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required")
     pool = await create_pool(database_url)
     await migrate(pool)
+    # Railway rolling deploys can briefly overlap old and new replicas. Telegram
+    # permits only one getUpdates poller, so hold a DB session lock for this process.
+    application.bot_data["polling_leader_conn"] = await acquire_polling_leadership(pool)
     application.bot_data["db"] = pool
     application.bot_data["payment_http"] = httpx.AsyncClient(timeout=httpx.Timeout(15.0, connect=5.0))
     if application.job_queue:
@@ -1527,6 +1551,14 @@ async def post_shutdown(application: Application) -> None:
     payment_http = application.bot_data.get("payment_http")
     if payment_http:
         await payment_http.aclose()
+    leader_conn = application.bot_data.get("polling_leader_conn")
+    if pool and leader_conn:
+        try:
+            await leader_conn.execute(
+                "SELECT pg_advisory_unlock($1)", POLLING_LEADER_LOCK_ID
+            )
+        finally:
+            await pool.release(leader_conn)
     if pool:
         await pool.close()
 
