@@ -331,6 +331,32 @@ async def status_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> 
     )
 
 
+async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    chat = update.effective_chat
+    if not chat or chat.type == "private":
+        await update.effective_message.reply_text("Use /stats inside a group.")
+        return
+    pool = context.application.bot_data["db"]
+    row = await get_group(pool, chat.id)
+    if not row or not row["tracked_mint"]:
+        await update.effective_message.reply_text("This group is not tracking a token yet. Use /track or the DM setup.")
+        return
+    sent = await pool.fetchval(
+        """SELECT COUNT(*) FROM buy_alert_deliveries
+           WHERE chat_id=$1 AND status='sent' AND sent_at > NOW()-INTERVAL '24 hours'""",
+        chat.id,
+    ) or 0
+    mint = escape(str(row["tracked_mint"]))
+    await update.effective_message.reply_text(
+        "📊 <b>Group Buy Bot Stats</b>\\n"
+        f"Tracked token: <code>{mint}</code>\\n"
+        f"Minimum buy: {row['min_buy_sol']} SOL\\n"
+        f"Alerts delivered (24h): {int(sent)}\\n"
+        f"Alert cap: {row['max_alerts_per_minute']}/min",
+        parse_mode="HTML",
+    )
+
+
 async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
     rows = await get_organic_leaderboard(context.application.bot_data["db"], 10)
     if not rows:
@@ -1477,7 +1503,9 @@ def main() -> None:
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("track", track_command))
     app.add_handler(CommandHandler("stoptrack", stoptrack_command))
+    app.add_handler(CommandHandler("untrack", stoptrack_command))
     app.add_handler(CommandHandler("status", status_command))
+    app.add_handler(CommandHandler("stats", stats_command))
     app.add_handler(CommandHandler("minbuy", minbuy_command))
     app.add_handler(CommandHandler("maxalerts", maxalerts_command))
     app.add_handler(CommandHandler("settings", settings_command))
