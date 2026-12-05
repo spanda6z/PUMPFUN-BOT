@@ -105,6 +105,13 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Send /promote to continue.", parse_mode="HTML"
             )
             return
+        if payload == "track":
+            context.user_data["awaiting_ca"] = "track"
+            await update.effective_message.reply_text(
+                "🎯 <b>Track a Token</b>\\nSend the Solana contract address (CA). I'll verify the token, show its market details, and ask you to confirm before enabling alerts.",
+                parse_mode="HTML", reply_markup=back_keyboard(),
+            )
+            return
     await show_menu(update, context)
 
 
