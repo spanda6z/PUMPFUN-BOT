@@ -237,3 +237,32 @@ def test_finalized_deposit_requires_explicit_transfer_and_credits_only_transfer_
     assert asyncio.run(_finalized_deposit(
         Client(insufficient_net_credit), "sig", "deposit-wallet"
     )) is None
+
+
+
+def test_late_deposit_does_not_downgrade_paid_order():
+    from payments import _late_payment_review_status
+
+    assert _late_payment_review_status("paid") == "paid"
+    assert _late_payment_review_status("overpaid") == "overpaid"
+    assert _late_payment_review_status("expired") == "late_payment_review"
+    assert _late_payment_review_status("underpaid") == "late_payment_review"
+
+
+def test_rpc_error_is_not_treated_as_payment_confirmation(monkeypatch):
+    from payments import _rpc
+
+    monkeypatch.setenv("SOLANA_RPC_URL", "https://rpc.example.invalid")
+
+    class Response:
+        def raise_for_status(self):
+            pass
+        def json(self):
+            return {"error": {"code": -32000, "message": "node unavailable"}}
+
+    class Client:
+        async def post(self, *args, **kwargs):
+            return Response()
+
+    with pytest.raises(RuntimeError, match="Solana RPC getTransaction failed"):
+        asyncio.run(_rpc(Client(), "getTransaction", ["sig", {}]))
