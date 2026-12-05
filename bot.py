@@ -1227,8 +1227,9 @@ async def post_init(application: Application) -> None:
             refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
         )
         application.job_queue.run_repeating(
-            sync_trending_webhook_job, interval=300, first=30,
-            name="trending-webhook-sync"
+            poll_helius_job,
+            interval=max(10, int(os.getenv("HELIUS_POLL_INTERVAL_SECONDS", "20"))),
+            first=5, name="helius-buy-alert-poll"
         )
         application.job_queue.run_repeating(
             payment_watch_job, interval=15, first=15, name="promotion-payment-watch"
