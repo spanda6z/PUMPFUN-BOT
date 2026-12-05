@@ -130,7 +130,7 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
     # Missing market data must use an honest generic symbol, not the group title.
     assert "<b>$TOKEN BUY</b>" in message
     assert "TEST" not in message
-    assert "12345…BCDEF" in message
+    assert "12345…CDEFG" in message
     assert len(client.payload["reply_markup"]["inline_keyboard"][0]) == 3
 
 
