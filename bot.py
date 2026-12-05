@@ -1261,7 +1261,23 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         if old_status != "administrator":
             await context.bot.send_message(
                 chat_id=change.chat.id,
-                text="✅ Admin access detected. Existing tracking has been resumed if a token was configured. Use /status to check it."
+                text=(
+                    "🤖 <b>Pumpfun Buy Bot is ready in this group</b>\n\n"
+                    "This group is your buy-alert feed. Once an admin selects a token, "
+                    "qualifying buys will appear here with the SOL spent, tokens received, "
+                    "buyer wallet and transaction links.\n\n"
+                    "<b>Group admin commands</b>\n"
+                    "/track &lt;CA&gt; — verify and track a token\n"
+                    "/status — see the current tracked token\n"
+                    "/minbuy — view or change the minimum buy\n"
+                    "/maxalerts — set the alert rate limit\n"
+                    "/stoptrack — pause tracking\n\n"
+                    "Use the private DM with the bot for the guided token setup."
+                ),
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("🎯 Track a Token", url=f"https://t.me/{context.application.bot_data.get('bot_username','')}?start=track")
+                ]]),
             )
 
 
