@@ -999,8 +999,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not token:
             await query.edit_message_text("I can no longer verify an active market for this token. Please check the CA again.", reply_markup=back_keyboard())
             return
+        # Include paused/newly-added groups too; live Telegram membership and admin
+        # permissions below are the source of truth, not the tracking-active flag.
         rows = await pool.fetch(
-            "SELECT chat_id,title,tracked_mint FROM groups WHERE is_active=TRUE ORDER BY title"
+            "SELECT chat_id,title,tracked_mint FROM groups ORDER BY title"
         )
         choices = []
         for row in rows:
