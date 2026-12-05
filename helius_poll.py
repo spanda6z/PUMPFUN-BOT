@@ -14,7 +14,8 @@ import asyncpg
 import httpx
 
 log = logging.getLogger(__name__)
-HISTORY_BASE = "https://api-mainnet.helius-rpc.com/v0/addresses"
+RPC_URL = "https://mainnet.helius-rpc.com/"
+PARSE_URL = "https://api-mainnet.helius-rpc.com/v0/transactions/"
 
 
 async def _active_mints(pool: asyncpg.Pool) -> list[str]:
@@ -32,18 +33,21 @@ async def _cursor(pool: asyncpg.Pool, mint: str) -> str | None:
     )
 
 
-async def _save_cursor(pool: asyncpg.Pool, mint: str, signature: str) -> None:
-    await pool.execute(
-        """INSERT INTO helius_poll_cursors(mint,last_signature,updated_at)
-           VALUES($1,$2,NOW())
-           ON CONFLICT(mint) DO UPDATE
-             SET last_signature=EXCLUDED.last_signature,updated_at=NOW()""",
-        mint, signature,
-    )
+async def _save_cursors(pool: asyncpg.Pool, cursors: dict[str, str]) -> None:
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            for mint, signature in cursors.items():
+                await conn.execute(
+                    """INSERT INTO helius_poll_cursors(mint,last_signature,updated_at)
+                       VALUES($1,$2,NOW())
+                       ON CONFLICT(mint) DO UPDATE
+                         SET last_signature=EXCLUDED.last_signature,updated_at=NOW()""",
+                    mint, signature,
+                )
 
 
 async def poll_helius_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> int:
-    """Poll recent SWAP transactions for active tracked mints."""
+    """Fetch cheap signature lists, then parse all new signatures in one batch."""
     api_key = os.getenv("HELIUS_API_KEY", "").strip()
     if not api_key:
         return 0
@@ -52,47 +56,70 @@ async def poll_helius_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> int
     webhook._pool = pool
     webhook._http = client
 
-    sent = 0
+    pending: dict[str, str] = {}
+    signatures: list[str] = []
     for mint in await _active_mints(pool):
-        params = {"api-key": api_key, "limit": "100", "type": "SWAP",
-                  "sort-order": "desc"}
-        url = f"{HISTORY_BASE}/{quote(mint, safe='')}/transactions"
-        response = await client.get(url, params=params)
+        response = await client.post(
+            RPC_URL,
+            params={"api-key": api_key},
+            json={
+                "jsonrpc": "2.0", "id": "pumpfun-bot",
+                "method": "getSignaturesForAddress",
+                "params": [mint, {"limit": 100, "commitment": "confirmed"}],
+            },
+        )
         response.raise_for_status()
-        data: Any = response.json()
-        if not isinstance(data, list) or not data:
+        body: Any = response.json()
+        if body.get("error"):
+            raise RuntimeError(f"Helius signature lookup failed: {body['error']}")
+        rows = body.get("result") or []
+        if not rows:
             continue
-        transactions = [
-            item for item in data
-            if isinstance(item, dict) and item.get("signature")
-        ]
-        if not transactions:
-            continue
-
+        latest = str(rows[0]["signature"])
         previous = await _cursor(pool, mint)
-        signatures = [str(item["signature"]) for item in transactions]
         if previous is None:
-            await _save_cursor(pool, mint, signatures[0])
+            # Start from now; never flood the group with historical buys.
+            await _save_cursors(pool, {mint: latest})
             log.info("Initialized Helius polling cursor for tracked mint %s", mint)
             continue
-
-        fresh = []
-        for tx in transactions:
-            if str(tx["signature"]) == previous:
+        found_cursor = False
+        for row in rows:
+            signature = str(row.get("signature") or "")
+            if not signature:
+                continue
+            if signature == previous:
+                found_cursor = True
                 break
-            fresh.append(tx)
-        if not fresh:
-            continue
-
-        for tx in reversed(fresh):
-            sent += await webhook.process_transaction(tx)
-        await _save_cursor(pool, mint, signatures[0])
-        if len(fresh) == len(transactions):
+            if row.get("err") is None:
+                signatures.append(signature)
+        if not found_cursor and len(rows) == 100:
             log.warning(
-                "Helius polling page filled for %s; older events may need a backfill",
+                "Helius signature page filled for %s; processing newest 100 only",
                 mint,
             )
-    return sent
+        pending[mint] = latest
+
+    unique = list(dict.fromkeys(signatures))
+    if unique:
+        # Enhanced parse endpoint accepts a batch of signatures. Chunk to its
+        # documented request limit and process before advancing any cursors.
+        for offset in range(0, len(unique), 100):
+            batch = unique[offset:offset + 100]
+            response = await client.post(
+                PARSE_URL, params={"api-key": api_key},
+                json={"transactions": batch},
+            )
+            response.raise_for_status()
+            parsed: Any = response.json()
+            if not isinstance(parsed, list):
+                raise RuntimeError("Helius transaction parser returned an unexpected response")
+            for tx in parsed:
+                if isinstance(tx, dict):
+                    await webhook.process_transaction(tx)
+
+    if pending:
+        await _save_cursors(pool, pending)
+    return len(unique)
 
 
 async def poll_helius_job(context: Any) -> None:
@@ -101,8 +128,8 @@ async def poll_helius_job(context: Any) -> None:
     if pool is None or client is None:
         return
     try:
-        sent = await poll_helius_once(pool, client)
-        if sent:
-            log.info("Helius polling delivered %d buy alert(s)", sent)
+        count = await poll_helius_once(pool, client)
+        if count:
+            log.info("Helius polling parsed %d new transaction(s)", count)
     except Exception:
         log.exception("Helius API polling cycle failed")
