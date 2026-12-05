@@ -348,10 +348,10 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     ) or 0
     mint = escape(str(row["tracked_mint"]))
     await update.effective_message.reply_text(
-        "📊 <b>Group Buy Bot Stats</b>\\n"
-        f"Tracked token: <code>{mint}</code>\\n"
-        f"Minimum buy: {row['min_buy_sol']} SOL\\n"
-        f"Alerts delivered (24h): {int(sent)}\\n"
+        "📊 <b>Group Buy Bot Stats</b>\n"
+        f"Tracked token: <code>{mint}</code>\n"
+        f"Minimum buy: {row['min_buy_sol']} SOL\n"
+        f"Alerts delivered (24h): {int(sent)}\n"
         f"Alert cap: {row['max_alerts_per_minute']}/min",
         parse_mode="HTML",
     )
@@ -1306,8 +1306,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             await query.edit_message_text("This replacement request has expired or belongs to another admin.")
             return
         member = await context.bot.get_chat_member(chat.id, update.effective_user.id)
-        if member.status not in ("administrator", "creator"):
-            await query.edit_message_text("Only group admins can replace the tracked token.")
+        bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+        if member.status not in ("administrator", "creator") or bot_member.status != "administrator":
+            await query.edit_message_text("Replacement stopped: you must still be a group admin and I must still have admin permissions.")
             return
         await enable_group_tracking(
             context, chat.id, chat.title or str(chat.id), update.effective_user.id, pending["mint"]
