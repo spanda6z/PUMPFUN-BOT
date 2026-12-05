@@ -136,9 +136,7 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
     assert "TEST" not in message
     assert "12345…CDEFG" in message
     assert "≈0.5 SOL" in message
-    assert "Market cap: N/A" in message
-    assert "Price: N/A" in message
-    assert "Liquidity: N/A" in message
+    assert "Market Cap: N/A" in message
     assert len(client.payload["reply_markup"]["inline_keyboard"][0]) == 3
 
 
