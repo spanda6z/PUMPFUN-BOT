@@ -287,3 +287,12 @@ def test_structured_swap_input_is_marked_exact_source():
     assert result is not None
     assert result["sol_amount"] == Decimal("0.125")
     assert result["sol_amount_source"] == "swap_event"
+
+
+def test_inbox_retry_backoff_is_bounded():
+    from webhook import _retry_delay_seconds
+
+    assert _retry_delay_seconds(1) == 1
+    assert _retry_delay_seconds(2) == 2
+    assert _retry_delay_seconds(5) == 16
+    assert _retry_delay_seconds(20) == 900
