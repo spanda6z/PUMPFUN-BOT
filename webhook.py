@@ -4,7 +4,9 @@ Run as a separate Railway service: uvicorn webhook:app --host 0.0.0.0 --port $PO
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
+import json
 from contextlib import asynccontextmanager
 from html import escape
 import logging
@@ -34,20 +36,29 @@ log = logging.getLogger("pumpfun_webhook")
 
 _pool: asyncpg.Pool | None = None
 _http: httpx.AsyncClient | None = None
+_worker_task: asyncio.Task | None = None
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    global _pool, _http
+    global _pool, _http, _worker_task
     database_url = os.getenv("DATABASE_URL")
     if not database_url:
         raise RuntimeError("DATABASE_URL is required")
     _pool = await create_pool(database_url)
     await migrate(_pool)
     _http = httpx.AsyncClient(timeout=httpx.Timeout(12.0, connect=5.0))
+    _worker_task = asyncio.create_task(_inbox_worker(), name="helius-inbox-worker")
     try:
         yield
     finally:
+        if _worker_task:
+            _worker_task.cancel()
+            try:
+                await _worker_task
+            except asyncio.CancelledError:
+                pass
+            _worker_task = None
         if _http:
             await _http.aclose()
             _http = None
@@ -248,6 +259,77 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
     response.raise_for_status()
 
 
+def _retry_delay_seconds(attempts: int) -> int:
+    """Bounded exponential backoff for durable webhook event retries."""
+    return min(900, 2 ** min(max(int(attempts) - 1, 0), 9))
+
+
+async def enqueue_transaction(tx: dict[str, Any]) -> bool:
+    """Persist a Helius event before acknowledging receipt; signatures are idempotent."""
+    if _pool is None:
+        raise RuntimeError("Database pool is not ready")
+    signature = str(tx.get("signature") or "").strip()
+    if not signature:
+        return False
+    inserted = await _pool.fetchval(
+        """INSERT INTO helius_event_inbox(signature,payload)
+           VALUES($1,$2::jsonb) ON CONFLICT(signature) DO NOTHING
+           RETURNING TRUE""",
+        signature, json.dumps(tx, separators=(",", ":")),
+    )
+    return bool(inserted)
+
+
+async def _claim_inbox_event() -> asyncpg.Record | None:
+    if _pool is None:
+        return None
+    return await _pool.fetchrow(
+        """UPDATE helius_event_inbox SET status='processing',
+               attempts=attempts+1,updated_at=NOW()
+           WHERE id=(
+             SELECT id FROM helius_event_inbox
+             WHERE (status IN ('pending','failed') AND next_attempt_at <= NOW())
+                OR (status='processing' AND updated_at < NOW() - INTERVAL '2 minutes')
+             ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1
+           )
+           RETURNING id,signature,payload,attempts"""
+    )
+
+
+async def _inbox_worker() -> None:
+    """Retry persisted events independently of Helius' finite delivery window."""
+    while True:
+        event = None
+        try:
+            event = await _claim_inbox_event()
+            if event is None:
+                await asyncio.sleep(1)
+                continue
+            payload = event["payload"]
+            tx = json.loads(payload) if isinstance(payload, str) else payload
+            await process_transaction(tx)
+            await _pool.execute(
+                """UPDATE helius_event_inbox SET status='processed',processed_at=NOW(),
+                       last_error=NULL,updated_at=NOW() WHERE id=$1""", event["id"]
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            if event is not None and _pool is not None:
+                delay = _retry_delay_seconds(event["attempts"])
+                try:
+                    await _pool.execute(
+                        """UPDATE helius_event_inbox SET status='failed',
+                               next_attempt_at=NOW()+($2 * INTERVAL '1 second'),
+                               last_error=$3,updated_at=NOW() WHERE id=$1""",
+                        event["id"], delay, str(exc)[:1000],
+                    )
+                except Exception:
+                    log.exception("Could not persist inbox retry state for %s", event["signature"])
+            log.exception("Helius inbox worker iteration failed")
+            await asyncio.sleep(1)
+
+
 async def process_transaction(tx: dict[str, Any]) -> int:
     if _pool is None:
         raise RuntimeError("Database pool is not ready")
@@ -398,12 +480,12 @@ async def helius_webhook(
         raise HTTPException(status_code=400, detail="Invalid JSON") from exc
     if not isinstance(payload, list):
         raise HTTPException(status_code=400, detail="Expected Helius enhanced webhook array")
-    count = 0
+    queued = 0
     try:
         for tx in payload:
             if isinstance(tx, dict):
-                count += await process_transaction(tx)
+                queued += int(await enqueue_transaction(tx))
     except Exception as exc:
-        log.exception("Helius event batch was not fully processed")
-        raise HTTPException(status_code=503, detail="Event processing failed; retry delivery") from exc
-    return {"alerts_sent": count, "events_received": len(payload)}
+        log.exception("Helius event batch could not be durably queued")
+        raise HTTPException(status_code=503, detail="Event could not be persisted; retry delivery") from exc
+    return {"events_queued": queued, "events_received": len(payload)}
