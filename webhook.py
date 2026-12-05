@@ -290,7 +290,7 @@ async def _claim_inbox_event() -> asyncpg.Record | None:
              SELECT id FROM helius_event_inbox
              WHERE (status IN ('pending','failed') AND next_attempt_at <= NOW())
                 OR (status='processing' AND updated_at < NOW() - INTERVAL '2 minutes')
-             ORDER BY received_at FOR UPDATE SKIP LOCKED LIMIT 1
+             ORDER BY received_at LIMIT 1 FOR UPDATE SKIP LOCKED
            )
            RETURNING id,signature,payload,attempts"""
     )
@@ -320,7 +320,7 @@ async def _inbox_worker() -> None:
                 try:
                     await _pool.execute(
                         """UPDATE helius_event_inbox SET status='failed',
-                               next_attempt_at=NOW()+($2 * INTERVAL '1 second'),
+                               next_attempt_at=NOW()+($2::double precision * INTERVAL '1 second'),
                                last_error=$3,updated_at=NOW() WHERE id=$1""",
                         event["id"], delay, str(exc)[:1000],
                     )
