@@ -14,6 +14,7 @@ from db import create_pool, migrate, save_group, set_tracked_token, get_group
 from market import lookup_token
 from trending import collect_organic_trending, get_organic_leaderboard
 from helius_poll import poll_helius_job
+from helius import sync_helius_webhook, HeliusConfigError
 from payments import (
     configured_price, create_promotion_order, payment_watch_job,
     PaymentConfigurationError, sol_to_lamports, verify_finalized_refund,
@@ -115,12 +116,31 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await show_menu(update, context)
 
 
+async def sync_webhook_safely(pool, reason: str) -> None:
+    """Keep one shared Helius enhanced webhook aligned with active subscriptions."""
+    if not os.getenv("HELIUS_API_KEY", "").strip():
+        log.warning("Helius webhook sync skipped after %s: HELIUS_API_KEY is not configured", reason)
+        return
+    try:
+        result = await sync_helius_webhook(pool)
+        log.info("Helius webhook synchronized after %s: %s", reason, result)
+    except HeliusConfigError as exc:
+        log.warning("Helius webhook is not configured: %s", exc)
+    except Exception:
+        log.exception("Helius webhook synchronization failed after %s", reason)
+
+
+async def sync_helius_webhook_job(context: ContextTypes.DEFAULT_TYPE) -> None:
+    await sync_webhook_safely(context.application.bot_data["db"], "scheduled refresh")
+
+
 async def enable_group_tracking(
     context: ContextTypes.DEFAULT_TYPE, chat_id: int, title: str, user_id: int, mint: str
 ) -> None:
     pool = context.application.bot_data["db"]
     await save_group(pool, chat_id, title, user_id)
     await set_tracked_token(pool, chat_id, mint)
+    await sync_webhook_safely(pool, "group tracking change")
 
 
 async def track_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -208,6 +228,8 @@ async def stoptrack_command(update: Update, context: ContextTypes.DEFAULT_TYPE) 
     await pool.execute(
         "UPDATE groups SET is_active=FALSE,tracked_mint=NULL WHERE chat_id=$1", chat.id
     )
+    await sync_webhook_safely(pool, "group untrack")
+    await update.effective_message.reply_text("Buy alerts are now stopped for this group.")
 
 
 async def minbuy_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1358,6 +1380,7 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
         await pool.execute(
             "UPDATE groups SET is_active=FALSE WHERE chat_id=$1", change.chat.id
         )
+        await sync_webhook_safely(pool, "bot removed or demoted")
         if new_status in ("left", "kicked"):
             return
         await context.bot.send_message(
@@ -1375,6 +1398,7 @@ async def on_my_chat_member(update: Update, context: ContextTypes.DEFAULT_TYPE) 
             """UPDATE groups SET is_active=(tracked_mint IS NOT NULL),title=$2
                WHERE chat_id=$1""", change.chat.id, change.chat.title or str(change.chat.id)
         )
+        await sync_webhook_safely(pool, "bot promoted to administrator")
         if old_status != "administrator":
             await context.bot.send_message(
                 chat_id=change.chat.id,
@@ -1461,11 +1485,19 @@ async def post_init(application: Application) -> None:
         application.job_queue.run_repeating(
             refresh_trending_job, interval=60, first=10, name="organic-trending-refresh"
         )
-        application.job_queue.run_repeating(
-            poll_helius_job,
-            interval=max(10, int(os.getenv("HELIUS_POLL_INTERVAL_SECONDS", "20"))),
-            first=5, name="helius-buy-alert-poll"
-        )
+        # Prefer a single shared enhanced webhook over serial per-mint polling.
+        # Keep legacy polling only as an explicit fallback when no webhook URL is configured.
+        if os.getenv("HELIUS_WEBHOOK_URL", "").strip():
+            application.job_queue.run_repeating(
+                sync_helius_webhook_job, interval=60, first=5,
+                name="helius-webhook-subscription-sync"
+            )
+        elif os.getenv("HELIUS_API_KEY", "").strip():
+            application.job_queue.run_repeating(
+                poll_helius_job,
+                interval=max(10, int(os.getenv("HELIUS_POLL_INTERVAL_SECONDS", "20"))),
+                first=5, name="helius-buy-alert-poll"
+            )
         application.job_queue.run_repeating(
             payment_watch_job, interval=15, first=15, name="promotion-payment-watch"
         )
@@ -1475,8 +1507,11 @@ async def post_init(application: Application) -> None:
         )
     me = await application.bot.get_me()
     application.bot_data["bot_username"] = me.username or ""
-    if os.getenv("HELIUS_API_KEY", "").strip():
-        log.info("Helius API-key polling enabled for active group token mints")
+    if os.getenv("HELIUS_API_KEY", "").strip() and os.getenv("HELIUS_WEBHOOK_URL", "").strip():
+        await sync_webhook_safely(pool, "startup")
+        log.info("Helius shared enhanced-webhook mode configured")
+    elif os.getenv("HELIUS_API_KEY", "").strip():
+        log.warning("HELIUS_WEBHOOK_URL is not configured; using legacy per-mint polling")
     else:
         log.warning("HELIUS_API_KEY is not configured; automatic buy alerts are disabled")
     log.info("Started as @%s; PostgreSQL ready", me.username)
