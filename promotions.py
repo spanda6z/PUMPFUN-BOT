@@ -43,7 +43,7 @@ async def _reserve_next(pool, tier: str):
                    WHERE id=(
                      SELECT p.id FROM promotions p
                      JOIN orders o ON o.id=p.order_id
-                     WHERE p.tier=$1 AND p.status='queued' AND o.status IN ('paid','late_payment_review')
+                     WHERE p.tier=$1 AND p.status='queued' AND o.status='paid'
                        AND NOT EXISTS(SELECT 1 FROM token_bans b WHERE b.mint=p.mint)
                      ORDER BY p.created_at ASC LIMIT 1
                      FOR UPDATE OF p SKIP LOCKED
