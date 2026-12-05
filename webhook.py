@@ -225,7 +225,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
     holder_text = " · 🆕 New Holder" if details.get("new_holder") else ""
     activity = ""
     if details.get("buys_today") is not None:
-        activity = (f"\\n🔥 Buys today: {int(details['buys_today'])} · "
+        activity = (f"\n🔥 Buys today: {int(details['buys_today'])} · "
                     f"Volume: {_format_amount(Decimal(str(details['volume_today_sol'])))} SOL")
     usd_text = f" (~{money(est_usd)})" if est_usd is not None else ""
     # Keep the full token name prominent; the ticker is supplementary.
@@ -249,7 +249,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
         lines.append(f"📊 24h Volume: {money(volume_24h)}")
     if activity:
         lines.append(activity)
-    text = "\\n".join(lines)
+    text = "\n".join(lines)
     chart_url = (market or {}).get("url") or f"https://dexscreener.com/solana/{mint}"
     buy_url = f"https://jup.ag/swap/SOL-{mint}"
     keyboard = InlineKeyboardMarkup([[
