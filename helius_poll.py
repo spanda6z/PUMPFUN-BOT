@@ -50,6 +50,12 @@ async def poll_helius_once(pool: asyncpg.Pool, client: httpx.AsyncClient) -> int
     """Fetch cheap signature lists, then parse all new signatures in one batch."""
     api_key = os.getenv("HELIUS_API_KEY", "").strip()
     if not api_key:
+        # APScheduler reports a returned job as "executed successfully" even
+        # though no RPC work happened. Emit an explicit operational error.
+        log.error(
+            "HELIUS_API_KEY is missing; buy monitoring is DISABLED. "
+            "Set it in Railway Variables before expecting buy alerts."
+        )
         return 0
 
     import webhook
