@@ -127,7 +127,9 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
         -100, {"signature": "sig123"}, "mint<bad>", details, "TEST"
     ))
     message = client.payload["text"]
-    assert "<b>$TEST BUY</b>" in message
+    # Missing market data must use an honest generic symbol, not the group title.
+    assert "<b>$TOKEN BUY</b>" in message
+    assert "TEST" not in message
     assert "12345…BCDEF" in message
     assert len(client.payload["reply_markup"]["inline_keyboard"][0]) == 3
 
