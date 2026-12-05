@@ -122,6 +122,7 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
         "buyer": "123456789ABCDEFG",
         "sol_amount": Decimal("0.5"),
         "token_amount": Decimal("100"),
+        "sol_amount_source": "wallet_balance_delta_estimate",
     }
     asyncio.run(webhook._send_buy_alert(
         -100, {"signature": "sig123"}, "mint<bad>", details, "TEST"
@@ -131,6 +132,10 @@ def test_buy_alert_escapes_untrusted_html_fields(monkeypatch):
     assert "<b>$TOKEN BUY</b>" in message
     assert "TEST" not in message
     assert "12345…CDEFG" in message
+    assert "≈0.5 SOL" in message
+    assert "Market cap: N/A" in message
+    assert "Price: N/A" in message
+    assert "Liquidity: N/A" in message
     assert len(client.payload["reply_markup"]["inline_keyboard"][0]) == 3
 
 
