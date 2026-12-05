@@ -93,7 +93,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
         if not webhook_id:
             response = await client.post(API_BASE, json={
                 "webhookURL": endpoint,
-                "transactionTypes": ["SWAP", "BUY", "SELL"],
+                "transactionTypes": ["ANY"],
                 "accountAddresses": mints,
                 "webhookType": "enhanced",
                 "authHeader": f"Bearer {secret}",
@@ -112,7 +112,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
         current: dict[str, Any] = response.json()
         body = {
             "webhookURL": endpoint,
-            "transactionTypes": current.get("transactionTypes") or ["SWAP", "BUY", "SELL"],
+            "transactionTypes": current.get("transactionTypes") or ["ANY"],
             "accountAddresses": mints,
             "webhookType": current.get("webhookType") or "enhanced",
             "authHeader": f"Bearer {secret}",
