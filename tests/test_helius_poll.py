@@ -58,3 +58,13 @@ def test_new_signatures_are_batched_for_enhanced_parsing(monkeypatch):
     parse_call = client.posts[1]
     assert parse_call[2] == {"transactions": ["sig-new"]}
     assert "api-key" in parse_call[1]
+
+
+def test_missing_helius_key_is_explicit_noop(monkeypatch, caplog):
+    monkeypatch.delenv("HELIUS_API_KEY", raising=False)
+    pool = Pool()
+    client = Client([])
+    with caplog.at_level("ERROR", logger="helius_poll"):
+        assert asyncio.run(poll_helius_once(pool, client)) == 0
+    assert client.posts == []
+    assert "buy monitoring is DISABLED" in caplog.text
