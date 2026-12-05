@@ -27,6 +27,9 @@ logging.basicConfig(
     level=os.getenv("LOG_LEVEL", "INFO"),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+# Telegram Bot API tokens are embedded in URL paths; never let HTTPX log them.
+for _logger_name in ("httpx", "httpcore"):
+    logging.getLogger(_logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("pumpfun_webhook")
 
 _pool: asyncpg.Pool | None = None
@@ -88,6 +91,7 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
     # deltas are a fallback because they can also include rent/other movements.
     buyer = received[0]["toUserAccount"]
     lamports_out = 0
+    amount_source = "unavailable"
     swap = ((tx.get("events") or {}).get("swap") or {})
     native_input = swap.get("nativeInput") or {}
     if isinstance(native_input, dict):
@@ -95,6 +99,8 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
         input_amount = native_input.get("amount")
         if input_account in (None, buyer) and input_amount is not None:
             lamports_out = abs(int(input_amount))
+            if lamports_out > 0:
+                amount_source = "swap_event"
 
     if lamports_out <= 0:
         account_rows = tx.get("accountData") or []
@@ -107,6 +113,8 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
             delta = int(balance_row.get("nativeBalanceChange") or 0)
             fee = int(tx.get("fee") or 0) if buyer == tx.get("feePayer") else 0
             lamports_out = max(0, -delta - fee)
+            if lamports_out > 0:
+                amount_source = "wallet_balance_delta_estimate"
 
     # Do not infer trade spend from generic nativeTransfers: rent, tips,
     # and unrelated SOL transfers can otherwise be misreported as a buy.
@@ -116,7 +124,12 @@ def _buy_details(tx: dict[str, Any], mint: str) -> dict[str, Any] | None:
     sol_amount = Decimal(lamports_out) / Decimal(1_000_000_000)
     if sol_amount <= 0 or token_amount <= 0:
         return None
-    return {"buyer": buyer, "sol_amount": sol_amount, "token_amount": token_amount}
+    return {
+        "buyer": buyer,
+        "sol_amount": sol_amount,
+        "token_amount": token_amount,
+        "sol_amount_source": amount_source,
+    }
 
 
 def _format_amount(value: Decimal) -> str:
@@ -206,7 +219,9 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
     lines = [
         f"🟢🟢🟢🟢🟢 <b>${escape(symbol)} BUY</b>",
         "",
-        f"💵 <b>{_format_amount(sol_amount)} SOL</b>{usd_text}",
+        (f"💵 <b>{_format_amount(sol_amount)} SOL</b>{usd_text}"
+         if details.get("sol_amount_source") != "wallet_balance_delta_estimate"
+         else f"💵 <b>≈{_format_amount(sol_amount)} SOL</b>{usd_text}"),
         f"🪙 {_format_amount(token_amount)} {escape(symbol)}",
         f"💲 Price: {price(price_usd)}",
         f"📈 Market cap: {money(market_cap)}{change_text}",
@@ -252,6 +267,11 @@ async def process_transaction(tx: dict[str, Any]) -> int:
         details = _buy_details(tx, mint)
         if not details:
             continue
+        log.info(
+            "Parsed buy signature=%s mint=%s buyer=%s sol=%s tokens=%s amount_source=%s",
+            signature, mint, details["buyer"], details["sol_amount"],
+            details["token_amount"], details.get("sol_amount_source", "unknown"),
+        )
 
         # Capture observed buyers only for mints currently in the organic
         # candidate set. These are enhanced-webhook observations, not a claim
@@ -332,6 +352,10 @@ async def process_transaction(tx: dict[str, Any]) -> int:
                        WHERE signature=$1 AND chat_id=$2""", signature, chat_id
                 )
                 alerts += 1
+                log.info(
+                    "Buy alert delivered signature=%s mint=%s chat_id=%s",
+                    signature, mint, chat_id,
+                )
             except Exception as exc:
                 await _pool.execute(
                     """UPDATE buy_alert_deliveries
