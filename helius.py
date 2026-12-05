@@ -12,6 +12,17 @@ log = logging.getLogger(__name__)
 API_BASE = "https://api-mainnet.helius-rpc.com/v0/webhooks"
 
 
+def _raise_helius_error(response: httpx.Response, operation: str) -> None:
+    """Raise with Helius' validation message, never logging request headers/secrets."""
+    if response.is_error:
+        detail = response.text[:2000].replace("\\n", " ")
+        log.error("Helius %s failed: HTTP %s; response=%s",
+                  operation, response.status_code, detail)
+        raise RuntimeError(
+            f"Helius {operation} failed with HTTP {response.status_code}: {detail}"
+        )
+
+
 class HeliusConfigError(RuntimeError):
     pass
 
@@ -75,7 +86,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
             if webhook_id:
                 response = await client.delete(f"{API_BASE}/{webhook_id}")
                 if response.status_code not in (200, 204, 404):
-                    response.raise_for_status()
+                    _raise_helius_error(response, "webhook API request")
                 await _clear_webhook_id(pool)
                 log.info("Removed empty Helius webhook subscription %s", webhook_id)
             return "no_active_mints"
@@ -87,7 +98,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
                 "webhookType": "enhanced",
                 "authHeader": f"Bearer {secret}",
             })
-            response.raise_for_status()
+            _raise_helius_error(response, "webhook API request")
             data = response.json()
             webhook_id = data.get("webhookID") or data.get("webhookId")
             if not webhook_id:
@@ -97,7 +108,7 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
             return str(webhook_id)
 
         response = await client.get(f"{API_BASE}/{webhook_id}")
-        response.raise_for_status()
+        _raise_helius_error(response, "webhook API request")
         current: dict[str, Any] = response.json()
         body = {
             "webhookURL": endpoint,
@@ -110,6 +121,6 @@ async def sync_helius_webhook(pool: asyncpg.Pool) -> str:
             if field in current:
                 body[field] = current[field]
         update = await client.put(f"{API_BASE}/{webhook_id}", json=body)
-        update.raise_for_status()
+        _raise_helius_error(update, "webhook update")
         log.info("Synchronized Helius webhook %s with %d mints", webhook_id, len(mints))
         return str(webhook_id)
