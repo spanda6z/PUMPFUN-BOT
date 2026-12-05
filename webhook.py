@@ -261,7 +261,7 @@ async def _send_buy_alert(chat_id: int, tx: dict[str, Any], mint: str,
 
 def _retry_delay_seconds(attempts: int) -> int:
     """Bounded exponential backoff for durable webhook event retries."""
-    return min(900, 2 ** min(max(int(attempts) - 1, 0), 9))
+    return min(900, 2 ** min(max(int(attempts) - 1, 0), 10))
 
 
 async def enqueue_transaction(tx: dict[str, Any]) -> bool:
