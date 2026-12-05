@@ -928,9 +928,15 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         f"<code>{text}</code>"
     )
     if action == "track":
+        context.user_data["verified_track_token"] = text
         await message.reply_text(
-            "✅ Token found. Add me to a group as an admin, then reply to my Track a Token message with the CA.\n\n" + details,
-            parse_mode="HTML", disable_web_page_preview=True
+            "🔎 <b>Token details found</b>\n\n" + details
+            + "\n\nIs this the token you want to configure?",
+            parse_mode="HTML", disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("➡️ Continue Buy Bot Setup", callback_data="track_continue")],
+                [InlineKeyboardButton("✖️ Cancel", callback_data="menu")],
+            ])
         )
     elif action == "promote":
         pool = context.application.bot_data["db"]
@@ -982,6 +988,87 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.edit_message_text(
             "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
             parse_mode="HTML", reply_markup=back_keyboard()
+        )
+    elif action == "track_continue":
+        mint = context.user_data.get("verified_track_token")
+        if not mint or not CA_RE.fullmatch(str(mint)):
+            await query.edit_message_text("Your token check expired. Tap Track a Token to start again.", reply_markup=back_keyboard())
+            return
+        pool = context.application.bot_data["db"]
+        token = await lookup_token(mint)
+        if not token:
+            await query.edit_message_text("I can no longer verify an active market for this token. Please check the CA again.", reply_markup=back_keyboard())
+            return
+        rows = await pool.fetch(
+            "SELECT chat_id,title,tracked_mint FROM groups WHERE is_active=TRUE ORDER BY title"
+        )
+        choices = []
+        for row in rows:
+            try:
+                member = await context.bot.get_chat_member(int(row["chat_id"]), update.effective_user.id)
+                bot_member = await context.bot.get_chat_member(int(row["chat_id"]), context.bot.id)
+                if member.status in ("administrator", "creator") and bot_member.status == "administrator":
+                    title = str(row["title"] or row["chat_id"])[:45]
+                    choices.append([InlineKeyboardButton(title, callback_data=f"trackgroup:{row['chat_id']}")])
+            except Exception:
+                continue
+        markup = InlineKeyboardMarkup(choices + [
+            [InlineKeyboardButton("➕ Add Bot to a Group", url=f"https://t.me/{context.bot_data.get('bot_username','')}?startgroup=add")],
+            [InlineKeyboardButton("⬅️ Back", callback_data="track")],
+        ])
+        if not choices:
+            await query.edit_message_text(
+                "✅ Token verified. I couldn't find a group where you're an admin and I'm already an admin. Add me to your group with admin permissions, then return here and continue.",
+                reply_markup=markup,
+            )
+        else:
+            await query.edit_message_text(
+                "📍 <b>Choose a destination group</b>\nI'll only enable alerts in a group where you're an admin and I have admin permissions.",
+                parse_mode="HTML", reply_markup=markup,
+            )
+    elif action.startswith("trackgroup:"):
+        try:
+            chat_id = int(action.split(":", 1)[1])
+        except ValueError:
+            await query.edit_message_text("Invalid group selection. Start again with Track a Token.")
+            return
+        mint = context.user_data.get("verified_track_token")
+        if not mint or not CA_RE.fullmatch(str(mint)):
+            await query.edit_message_text("Your token selection expired. Start again with Track a Token.", reply_markup=back_keyboard())
+            return
+        try:
+            member = await context.bot.get_chat_member(chat_id, update.effective_user.id)
+            bot_member = await context.bot.get_chat_member(chat_id, context.bot.id)
+            group_chat = await context.bot.get_chat(chat_id)
+        except Exception:
+            await query.edit_message_text("I can't access that group right now. Check that I'm still a member and try again.")
+            return
+        if member.status not in ("administrator", "creator") or bot_member.status != "administrator":
+            await query.edit_message_text("Setup stopped: you must be a group admin and I must have admin permissions.")
+            return
+        pool = context.application.bot_data["db"]
+        if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
+            await query.edit_message_text("This token is blocked from tracking.")
+            return
+        token = await lookup_token(mint)
+        if not token:
+            await query.edit_message_text("Token market data is currently unavailable. Please retry.")
+            return
+        existing = await get_group(pool, chat_id)
+        if existing and existing["tracked_mint"] and existing["tracked_mint"] != mint:
+            context.chat_data["pending_track"] = {"mint": mint, "user_id": update.effective_user.id, "name": token["name"], "symbol": token["symbol"]}
+            context.chat_data["pending_track_group_id"] = chat_id
+            await query.edit_message_text(
+                f"⚠️ <b>{escape(str(group_chat.title or chat_id))}</b> is already tracking another token. Replace it with <b>{escape(str(token['name']))} ({escape(str(token['symbol']))}</b>?",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Replace tracked token", callback_data="track_confirm"), InlineKeyboardButton("Cancel", callback_data="track_cancel")]]),
+            )
+            return
+        await enable_group_tracking(context, chat_id, group_chat.title or str(chat_id), update.effective_user.id, mint)
+        context.user_data.pop("verified_track_token", None)
+        await query.edit_message_text(
+            f"✅ <b>Buy bot setup complete</b>\n\nGroup: <b>{escape(str(group_chat.title or chat_id))}</b>\nToken: <b>{escape(str(token['name']))} ({escape(str(token['symbol']))})</b>\nCA: <code>{escape(mint)}</code>\n\nBuy alerts are now configured for this group. Group admins can use /settings to customize alerts.",
+            parse_mode="HTML",
         )
     elif action in {"buy_starter", "buy_boost", "buy_premium"}:
         if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
@@ -1092,8 +1179,11 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             ]),
         )
     elif action == "track_confirm":
-        chat = update.effective_chat
         pending = context.chat_data.get("pending_track")
+        selected_group_id = context.chat_data.pop("pending_track_group_id", None)
+        chat = update.effective_chat
+        if selected_group_id is not None:
+            chat = await context.bot.get_chat(selected_group_id)
         if not chat or not pending or pending.get("user_id") != update.effective_user.id:
             await query.edit_message_text("This replacement request has expired or belongs to another admin.")
             return
@@ -1106,7 +1196,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         )
         context.chat_data.pop("pending_track", None)
         await query.edit_message_text(
-            f"Tracking enabled for <b>{escape(str(pending['name']))}</b> ({escape(str(pending['symbol']))})\n"
+            f"✅ <b>Buy bot setup complete</b>\nGroup: <b>{escape(str(chat.title or chat.id))}</b>\n"
+            f"Token: <b>{escape(str(pending['name']))} ({escape(str(pending['symbol']))})</b>\n"
             f"Mint: <code>{escape(str(pending['mint']))}</code>",
             parse_mode="HTML",
         )
