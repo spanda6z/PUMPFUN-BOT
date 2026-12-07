@@ -416,11 +416,14 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
-async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
-    rows = await get_organic_leaderboard(context.application.bot_data["db"], 10)
-    if not rows:
-        return "🔥 <b>Organic Pump.fun Trending</b>\nNo qualifying market data yet. Try again shortly."
+async def render_trending(
+    context: ContextTypes.DEFAULT_TYPE, *, include_paid: bool = False,
+) -> str:
+    pool = context.application.bot_data["db"]
+    rows = await get_organic_leaderboard(pool, 10)
     lines = ["🔥 <b>Organic Pump.fun Trending</b>", "<i>Ranked by market activity; paid placements are excluded.</i>"]
+    if not rows:
+        lines.append("No qualifying market data yet. Try again shortly.")
     for index, row in enumerate(rows, 1):
         name = escape(str(row["name"] or row["symbol"] or "Unknown"))
         symbol = escape(str(row["symbol"] or "TOKEN"))
@@ -442,6 +445,37 @@ async def render_trending(context: ContextTypes.DEFAULT_TYPE) -> str:
             f"Top-wallet share: {float(row['top_buyer_share_5m'] or 0):.0%}\n"
             f"{market_link}<code>{mint}</code>"
         )
+    if include_paid:
+        paid = await pool.fetch(
+            """SELECT p.mint,p.tier,o.duration_hours,p.ends_at
+               FROM promotions p JOIN orders o ON o.id=p.order_id
+               WHERE p.status='live' AND p.ends_at>NOW()
+               ORDER BY CASE p.tier WHEN 'premium' THEN 0 WHEN 'boost' THEN 1 ELSE 2 END,
+                        p.created_at DESC
+               LIMIT 10"""
+        )
+        lines.extend(["", "💎 <b>Paid Promotions</b>", "<i>Sponsored placements, separate from organic ranking.</i>"])
+        if not paid:
+            lines.append("No paid promotions are live right now.")
+        for item in paid:
+            try:
+                token = await lookup_token(str(item["mint"]))
+            except Exception:
+                log.exception("Could not load paid trending token %s", item["mint"])
+                token = None
+            name = escape(str((token or {}).get("name") or "Unknown"))
+            symbol = escape(str((token or {}).get("symbol") or "TOKEN"))
+            mint = escape(str(item["mint"]))
+            tier = escape(str(item["tier"]).title())
+            chart = str((token or {}).get("url") or "")
+            chart_link = (
+                f'<a href="{escape(chart, quote=True)}">Chart</a> · '
+                if chart.startswith("https://dexscreener.com/solana/") else ""
+            )
+            lines.append(
+                f"\n💎 <b>{name} ({symbol})</b> · {tier} · {item['duration_hours']}h\n"
+                f"{chart_link}<code>{mint}</code>"
+            )
     return "\n".join(lines)
 
 
@@ -457,7 +491,7 @@ async def refresh_trending_job(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def trending_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     try:
         await collect_organic_trending(context.application.bot_data["db"])
-        message = await render_trending(context)
+        message = await render_trending(context, include_paid=bool(update.effective_chat and update.effective_chat.type == "private"))
     except Exception:
         log.exception("Could not load organic trending")
         message = "🔥 <b>Organic Pump.fun Trending</b>\nMarket data is temporarily unavailable."
