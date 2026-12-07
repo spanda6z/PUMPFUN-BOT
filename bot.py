@@ -16,7 +16,7 @@ from trending import collect_organic_trending, get_organic_leaderboard
 from helius_poll import poll_helius_job
 from helius import sync_helius_webhook, HeliusConfigError
 from payments import (
-    configured_price, create_promotion_order, payment_watch_job,
+    configured_price, configured_min_liquidity, create_promotion_order, payment_watch_job,
     PaymentConfigurationError, sol_to_lamports, verify_finalized_refund,
 )
 from promotions import promotion_lifecycle_job
@@ -706,6 +706,30 @@ async def price_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     label = f"{tier.title()} {duration}h" if duration else tier.title()
     await update.effective_message.reply_text(f"{label} price saved: {amount} SOL.")
 
+async def minliquidity_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 1:
+        current = await configured_min_liquidity(context.application.bot_data["db"])
+        await update.effective_message.reply_text(f"Current minimum liquidity: ${current:,.0f}. Usage: /minliquidity 5000")
+        return
+    try:
+        amount = Decimal(context.args[0])
+    except InvalidOperation:
+        amount = Decimal("-1")
+    if not amount.is_finite() or amount < 0 or amount > Decimal("100000000000"):
+        await update.effective_message.reply_text("Enter a valid USD liquidity minimum.")
+        return
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        """INSERT INTO app_settings(key,value) VALUES('promo_min_liquidity_usd',$1)
+           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
+        str(amount),
+    )
+    await update.effective_message.reply_text(f"Promotion minimum liquidity saved: ${amount:,.0f}.")
+
+
 async def slots_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update.effective_user.id):
         await update.effective_message.reply_text("Not authorized.")
@@ -1048,7 +1072,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", text):
             await message.reply_text("This coin can't be promoted.")
             return
-        min_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
+        min_liquidity = float(await configured_min_liquidity(pool))
         if float(token.get("liquidity_usd") or 0) < min_liquidity:
             await message.reply_text(
                 f"This token needs at least ${min_liquidity:,.0f} in liquidity to qualify.\n\n" + details,
@@ -1627,6 +1651,7 @@ def main() -> None:
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("order", order_command))
     app.add_handler(CommandHandler("price", price_command))
+    app.add_handler(CommandHandler("minliquidity", minliquidity_command))
     app.add_handler(CommandHandler("slots", slots_command))
     app.add_handler(CommandHandler("ban", ban_command))
     app.add_handler(CommandHandler("unban", unban_command))
