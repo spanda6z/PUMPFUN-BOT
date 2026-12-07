@@ -1117,7 +1117,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         await message.reply_text(
             "✅ Website URL saved. Return to the add-ons screen to continue.",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Continue to add-ons", callback_data="promo_addon_continue")]
+                [InlineKeyboardButton("Back to add-ons", callback_data="promo_addon_back")]
             ]),
         )
         return
@@ -1248,6 +1248,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             "➕ <b>Promotion add-ons</b>\nSelect optional extras. Premium includes its standard top-slot pin.",
             parse_mode="HTML",
             reply_markup=promotion_addons_keyboard(tier, values),
+        )
+        return
+    elif action == "promo_addon_back":
+        pending = context.user_data.get("pending_promo_checkout") or {}
+        await query.edit_message_text(
+            "➕ <b>Promotion add-ons</b>\nSelect optional extras.",
+            parse_mode="HTML",
+            reply_markup=promotion_addons_keyboard(
+                pending.get("tier", "starter"),
+                context.user_data.setdefault("promo_addon_values", {}),
+            ),
         )
         return
     elif action == "promo_addon_url":
