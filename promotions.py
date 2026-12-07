@@ -249,6 +249,31 @@ async def promotion_lifecycle_job(context) -> None:
                 + ", ".join(str(row["id"]) for row in uncertain[:10]),
             )
 
+        # One-hour pin add-ons must unpin while the paid promotion itself
+        # remains live. Premium's package pin lasts for the full package duration.
+        pin_addons_due = await pool.fetch(
+            """UPDATE promotions p SET pinned_until=NULL,updated_at=NOW()
+               FROM orders o
+               WHERE o.id=p.order_id AND p.status='live'
+                 AND p.tier <> 'premium' AND o.pin_addon=TRUE
+                 AND p.pinned_until IS NOT NULL AND p.pinned_until <= NOW()
+               RETURNING p.id,p.channel_message_id"""
+        )
+        for pin_row in pin_addons_due:
+            if not pin_row["channel_message_id"] or not channel_id:
+                continue
+            try:
+                await context.bot.unpin_chat_message(
+                    chat_id=channel_id, message_id=pin_row["channel_message_id"]
+                )
+            except Exception:
+                log.exception("Could not unpin one-hour add-on for promotion %s", pin_row["id"])
+                await pool.execute(
+                    """UPDATE promotions SET pinned_until=NOW()+INTERVAL '5 minutes'
+                       WHERE id=$1 AND status='live' AND pinned_until IS NULL""",
+                    pin_row["id"],
+                )
+
         expired = await pool.fetch(
             """UPDATE promotions p SET status='expired',expiry_edit_pending=TRUE,updated_at=NOW()
                FROM orders o
