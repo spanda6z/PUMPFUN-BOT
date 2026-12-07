@@ -1460,6 +1460,10 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             return
         mint_for_addons = context.user_data.get("pending_ca")
         addons_key = f"{tier}:{duration_hours}:{mint_for_addons}"
+        if context.user_data.get("promo_addon_values_key") != addons_key:
+            context.user_data["promo_addon_values"] = {}
+            context.user_data["promo_addon_values_key"] = addons_key
+            context.user_data.pop("promo_addons_confirmed", None)
         if context.user_data.get("promo_addons_confirmed") != addons_key:
             context.user_data["pending_promo_checkout"] = {
                 "tier": tier, "duration": duration_hours, "mint": mint_for_addons,
