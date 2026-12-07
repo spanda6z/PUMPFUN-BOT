@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 import os
 from html import escape
 import re
+import time
 from urllib.parse import urlsplit
 import httpx
 from decimal import Decimal, InvalidOperation
@@ -152,18 +153,42 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def sync_webhook_safely(pool, reason: str) -> str | None:
-    """Keep one shared Helius enhanced webhook aligned with active subscriptions."""
+    """Keep one shared Helius enhanced webhook aligned with active subscriptions.
+
+    A quota/rate-limit response backs off exponentially instead of hammering
+    the management API on every scheduled refresh.
+    """
     if not os.getenv("HELIUS_API_KEY", "").strip():
         log.warning("Helius webhook sync skipped after %s: HELIUS_API_KEY is not configured", reason)
         return None
+    app_data = getattr(getattr(pool, "_bot_application", None), "bot_data", None)
+    # The scheduler context is not available to all callers, so share cooldown
+    # state on the pool object, which is process-local and stable for this app.
+    now = time.monotonic()
+    cooldown_until = getattr(pool, "_helius_sync_cooldown_until", 0.0)
+    if now < cooldown_until:
+        return None
     try:
         result = await sync_helius_webhook(pool)
+        setattr(pool, "_helius_sync_failures", 0)
+        setattr(pool, "_helius_sync_cooldown_until", 0.0)
         log.info("Helius webhook synchronized after %s: %s", reason, result)
         return result
     except HeliusConfigError as exc:
         log.warning("Helius webhook is not configured: %s", exc)
     except Exception as exc:
-        log.error("Helius webhook synchronization failed after %s: %s", reason, exc, exc_info=True)
+        message = str(exc).lower()
+        if "http 429" in message or "max usage" in message or "rate limit" in message:
+            failures = min(10, int(getattr(pool, "_helius_sync_failures", 0)) + 1)
+            delay = min(3600, 60 * (2 ** min(failures - 1, 6)))
+            setattr(pool, "_helius_sync_failures", failures)
+            setattr(pool, "_helius_sync_cooldown_until", now + delay)
+            log.warning(
+                "Helius webhook API is rate-limited; next sync attempt in %s seconds",
+                delay,
+            )
+        else:
+            log.error("Helius webhook synchronization failed after %s: %s", reason, exc, exc_info=True)
     return None
 
 
