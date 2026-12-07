@@ -90,6 +90,13 @@ def promotion_addons_keyboard(tier: str, selected: dict) -> InlineKeyboardMarkup
     ])
 
 
+def exact_sol_lamports(amount: Decimal) -> int:
+    scaled = amount * Decimal(1_000_000_000)
+    if not amount.is_finite() or amount < 0 or scaled != scaled.to_integral_value():
+        raise ValueError("SOL amount must have no more than 9 decimal places")
+    return int(scaled)
+
+
 def valid_promotion_url(value: str) -> bool:
     try:
         parsed = urlsplit(value.strip())
@@ -1769,17 +1776,17 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 pin_price = Decimal(str(await pool.fetchval(
                     "SELECT value FROM app_settings WHERE key='promo_addon_pin_1h'"
                 ) or "0.3"))
-                addon_lamports += int(pin_price * Decimal(1_000_000_000))
+                addon_lamports += exact_sol_lamports(pin_price)
             if addon_values.get("url"):
                 url_price = Decimal(str(await pool.fetchval(
                     "SELECT value FROM app_settings WHERE key='promo_addon_custom_url'"
                 ) or "0.1"))
-                addon_lamports += int(url_price * Decimal(1_000_000_000))
+                addon_lamports += exact_sol_lamports(url_price)
             if addon_values.get("media"):
                 media_price = Decimal(str(await pool.fetchval(
                     "SELECT value FROM app_settings WHERE key='promo_addon_media'"
                 ) or "0.1"))
-                addon_lamports += int(media_price * Decimal(1_000_000_000))
+                addon_lamports += exact_sol_lamports(media_price)
             price_lamports = package_price_lamports + addon_lamports
             order = await create_promotion_order(
                 pool, update.effective_user.id, mint, tier, price_lamports,
