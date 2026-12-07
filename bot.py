@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import ipaddress
 from dotenv import load_dotenv
 import os
 from html import escape
@@ -97,9 +98,16 @@ def valid_promotion_url(value: str) -> bool:
             "bit.ly", "t.co", "tinyurl.com", "goo.gl", "ow.ly",
             "is.gd", "cutt.ly", "shorturl.at", "rb.gy", "buff.ly",
         }
+        try:
+            address = ipaddress.ip_address(host)
+            if not address.is_global:
+                return False
+        except ValueError:
+            pass
         return (
             parsed.scheme == "https" and bool(host) and "." in host
             and host not in blocked and not host.endswith(".localhost")
+            and not host.endswith(".local") and not host.endswith(".onion")
             and parsed.username is None and parsed.password is None
             and len(value.strip()) <= 500
         )
