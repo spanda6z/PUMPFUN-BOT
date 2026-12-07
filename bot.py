@@ -669,30 +669,42 @@ async def price_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     if not is_owner(update.effective_user.id):
         await update.effective_message.reply_text("Not authorized.")
         return
-    if len(context.args) != 2 or context.args[0].lower() not in {"starter", "boost", "premium"}:
-        await update.effective_message.reply_text("Usage: /price <starter|boost|premium> <SOL>")
+    if len(context.args) not in {2, 3} or context.args[0].lower() not in {"starter", "boost", "premium"}:
+        await update.effective_message.reply_text("Usage: /price <tier> [3|6|12|24] <SOL>")
         return
+    tier = context.args[0].lower()
+    duration = None
+    amount_text = context.args[1]
+    if len(context.args) == 3:
+        try:
+            duration = int(context.args[1])
+        except ValueError:
+            duration = -1
+        if duration not in {3, 6, 12, 24}:
+            await update.effective_message.reply_text("Duration must be 3, 6, 12 or 24 hours.")
+            return
+        amount_text = context.args[2]
     try:
-        amount = Decimal(context.args[1])
+        amount = Decimal(amount_text)
     except InvalidOperation:
         amount = Decimal("-1")
     if not amount.is_finite() or amount <= 0 or amount > 100000:
         await update.effective_message.reply_text("Price must be greater than 0 and at most 100000 SOL.")
         return
-    tier = context.args[0].lower()
+    price_key = f"promo_price_{tier}_{duration}h" if duration else f"promo_price_{tier}"
     pool = context.application.bot_data["db"]
     await pool.execute(
         """INSERT INTO app_settings(key,value) VALUES($1,$2)
            ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
-        f"promo_price_{tier}", str(amount),
+        price_key, str(amount),
     )
     await pool.execute(
         """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
-           VALUES($1,'set_promo_price',$2,jsonb_build_object('sol',$3))""",
-        update.effective_user.id, tier, str(amount),
+           VALUES($1,'set_promo_price',$2,jsonb_build_object('sol',$3,'duration_hours',$4))""",
+        update.effective_user.id, price_key, str(amount), duration,
     )
-    await update.effective_message.reply_text(f"{tier.title()} price saved: {amount} SOL.")
-
+    label = f"{tier.title()} {duration}h" if duration else tier.title()
+    await update.effective_message.reply_text(f"{label} price saved: {amount} SOL.")
 
 async def slots_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update.effective_user.id):
