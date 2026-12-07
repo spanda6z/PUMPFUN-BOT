@@ -266,3 +266,30 @@ def test_rpc_error_is_not_treated_as_payment_confirmation(monkeypatch):
 
     with pytest.raises(RuntimeError, match="Solana RPC getTransaction failed"):
         asyncio.run(_rpc(Client(), "getTransaction", ["sig", {}]))
+
+
+
+def test_configured_price_prefers_duration_matrix_and_falls_back_to_legacy():
+    from payments import configured_price
+
+    class Pool:
+        def __init__(self, values):
+            self.values = values
+        async def fetchval(self, query, key):
+            return self.values.get(key)
+
+    matrix = Pool({"promo_price_boost_3h": "1.5", "promo_price_boost": "2.0"})
+    assert asyncio.run(configured_price(matrix, "boost", 3)) == Decimal("1.5")
+    assert asyncio.run(configured_price(matrix, "boost", 24)) == Decimal("2.0")
+    assert asyncio.run(configured_price(matrix, "boost")) == Decimal("2.0")
+
+
+def test_configured_price_rejects_unsupported_duration():
+    from payments import configured_price
+
+    class Pool:
+        async def fetchval(self, query, key):
+            return "1.0"
+
+    with pytest.raises(ValueError, match="Unsupported promotion duration"):
+        asyncio.run(configured_price(Pool(), "starter", 2))
