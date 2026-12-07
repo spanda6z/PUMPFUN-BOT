@@ -1213,6 +1213,31 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             parse_mode="HTML",
         )
     elif action in {"buy_starter", "buy_boost", "buy_premium"}:
+        try:
+            _, tier, duration_text = action.split(":")
+            duration_hours = int(duration_text)
+        except (ValueError, TypeError):
+            await query.edit_message_text("Invalid package duration. Start again.")
+            return
+        if tier not in {"starter", "boost", "premium"} or duration_hours not in {3, 6, 12, 24}:
+            await query.edit_message_text("Invalid package duration. Start again.")
+            return
+        mint = context.user_data.get("pending_ca")
+        if not mint or not CA_RE.fullmatch(str(mint)):
+            await query.edit_message_text("Your token selection expired. Start /promote again.")
+            return
+        await query.edit_message_text(
+            f"💎 <b>{tier.title()} package</b>\nChoose how long your paid promotion should run.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("3 hours", callback_data=f"buy_duration:{tier}:3")],
+                [InlineKeyboardButton("6 hours", callback_data=f"buy_duration:{tier}:6")],
+                [InlineKeyboardButton("12 hours", callback_data=f"buy_duration:{tier}:12")],
+                [InlineKeyboardButton("24 hours", callback_data=f"buy_duration:{tier}:24")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="promote")],
+            ]),
+        )
+    elif action.startswith("buy_duration:"):
         if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
             await query.edit_message_text(
                 "Paid checkout is not open yet. Please check back later.",
@@ -1252,7 +1277,7 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", mint):
             await query.edit_message_text("This token is not eligible for promotion.")
             return
-        price = await configured_price(pool, tier)
+        price = await configured_price(pool, tier, duration_hours)
         if price is None:
             await query.edit_message_text(
                 f"The {tier.title()} tier is not configured yet. Please contact support."
@@ -1275,7 +1300,8 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             if Decimal(price_lamports) / Decimal(1_000_000_000) != price:
                 raise ValueError("Price must have no more than 9 decimal places")
             order = await create_promotion_order(
-                pool, update.effective_user.id, mint, tier, price_lamports
+                pool, update.effective_user.id, mint, tier, price_lamports,
+                duration_hours=duration_hours,
             )
         except (PaymentConfigurationError, ValueError) as exc:
             log.warning("Could not create promotion order: %s", exc)
