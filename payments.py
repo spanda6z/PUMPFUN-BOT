@@ -112,11 +112,11 @@ async def create_promotion_order(
             existing = await conn.fetchrow(
                 """SELECT id,wallet_address,amount_lamports,paid_lamports,duration_hours,expires_at,tier
                    FROM orders
-                   WHERE user_id=$1 AND mint=$2 AND tier=$3
+                   WHERE user_id=$1 AND mint=$2 AND tier=$3 AND duration_hours=$4
                      AND status IN ('awaiting_payment','underpaid')
                      AND expires_at > NOW()
                    ORDER BY created_at DESC LIMIT 1 FOR UPDATE""",
-                user_id, mint, tier,
+                user_id, mint, tier, duration,
             )
             if existing:
                 return {
