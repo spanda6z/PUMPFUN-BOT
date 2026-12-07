@@ -6,6 +6,7 @@ from dotenv import load_dotenv
 import os
 from html import escape
 import re
+from urllib.parse import urlsplit
 import httpx
 from decimal import Decimal, InvalidOperation
 from uuid import UUID
@@ -67,6 +68,40 @@ HELP_TEXT = (
 
 def back_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup([[InlineKeyboardButton("⬅️ Back", callback_data="menu")]])
+
+
+
+
+def promotion_addons_keyboard(tier: str, selected: dict) -> InlineKeyboardMarkup:
+    pin_label = "✅ One-hour pin selected" if selected.get("pin") else "📌 Add one-hour pin"
+    url_label = "✅ Custom URL added" if selected.get("url") else "🌐 Add custom URL button"
+    media_label = "✅ Image/GIF added" if selected.get("media") else "🖼️ Add your image/GIF"
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(pin_label, callback_data="promo_addon_pin")],
+        [InlineKeyboardButton(url_label, callback_data="promo_addon_url")],
+        [InlineKeyboardButton(media_label, callback_data="promo_addon_media")],
+        [InlineKeyboardButton("Continue", callback_data="promo_addon_continue")],
+        [InlineKeyboardButton("Skip add-ons", callback_data="promo_addon_skip")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="promote_confirm")],
+    ])
+
+
+def valid_promotion_url(value: str) -> bool:
+    try:
+        parsed = urlsplit(value.strip())
+        host = (parsed.hostname or "").lower().rstrip(".")
+        blocked = {
+            "bit.ly", "t.co", "tinyurl.com", "goo.gl", "ow.ly",
+            "is.gd", "cutt.ly", "shorturl.at", "rb.gy", "buff.ly",
+        }
+        return (
+            parsed.scheme == "https" and bool(host) and "." in host
+            and host not in blocked and not host.endswith(".localhost")
+            and parsed.username is None and parsed.password is None
+            and len(value.strip()) <= 500
+        )
+    except ValueError:
+        return False
 
 
 def main_keyboard(bot_username: str) -> InlineKeyboardMarkup:
@@ -1033,6 +1068,27 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
         )
         return
 
+    if context.user_data.get("awaiting_promo_url"):
+        context.user_data.pop("awaiting_promo_url", None)
+        if not valid_promotion_url(text):
+            await message.reply_text(
+                "Please send a full HTTPS website URL. Shortened links and unsafe URLs aren't accepted."
+            )
+            context.user_data["awaiting_promo_url"] = True
+            return
+        context.user_data["promo_addon_values"]["custom_url"] = text
+        await message.reply_text(
+            "✅ Website URL saved. Return to the add-ons screen to continue.",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("Continue to add-ons", callback_data="promo_addon_continue")]
+            ]),
+        )
+        return
+
+    if context.user_data.get("awaiting_promo_media"):
+        await message.reply_text("Please upload an image or GIF using the attachment button.")
+        return
+
     action = context.user_data.get("awaiting_ca")
     if not CA_RE.fullmatch(text):
         if action:
@@ -1106,10 +1162,92 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             ]])
         )
 
+async def promotion_media_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    message = update.effective_message
+    if not message or not context.user_data.get("awaiting_promo_media"):
+        return
+    file_id = None
+    file_size = 0
+    if message.photo:
+        photo = message.photo[-1]
+        file_id, file_size = photo.file_id, int(photo.file_size or 0)
+    elif message.document:
+        doc = message.document
+        mime = (doc.mime_type or "").lower()
+        filename = (doc.file_name or "").lower()
+        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"} and not filename.endswith((".jpg", ".jpeg", ".png", ".webp", ".gif")):
+            await message.reply_text("Please upload a JPEG, PNG, WebP, or GIF image.")
+            return
+        file_id, file_size = doc.file_id, int(doc.file_size or 0)
+    if not file_id:
+        await message.reply_text("Please upload an image or GIF.")
+        return
+    if file_size > 10 * 1024 * 1024:
+        await message.reply_text("That file is larger than 10 MB. Please upload a smaller image.")
+        return
+    values = context.user_data.setdefault("promo_addon_values", {})
+    values["media_file_id"] = file_id
+    values["media"] = True
+    context.user_data.pop("awaiting_promo_media", None)
+    await message.reply_text(
+        "✅ Image saved for your promotion.",
+        reply_markup=InlineKeyboardMarkup([
+            [InlineKeyboardButton("Continue to add-ons", callback_data="promo_addon_continue")]
+        ]),
+    )
+
+
 async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
     action = query.data
+    if action == "promo_addon_pin":
+        values = context.user_data.setdefault("promo_addon_values", {})
+        values["pin"] = not bool(values.get("pin"))
+        pending = context.user_data.get("pending_promo_checkout") or {}
+        tier = pending.get("tier", "starter")
+        duration = pending.get("duration", 3)
+        await query.edit_message_text(
+            "➕ <b>Promotion add-ons</b>\nSelect optional extras. Premium includes its standard top-slot pin.",
+            parse_mode="HTML",
+            reply_markup=promotion_addons_keyboard(tier, values),
+        )
+        return
+    elif action == "promo_addon_url":
+        values = context.user_data.setdefault("promo_addon_values", {})
+        values["url"] = True
+        context.user_data["awaiting_promo_url"] = True
+        await query.edit_message_text(
+            "🌐 Send the full HTTPS website URL for the promotion button. Shortened links are not accepted.",
+            reply_markup=back_keyboard(),
+        )
+        return
+    elif action == "promo_addon_media":
+        values = context.user_data.setdefault("promo_addon_values", {})
+        values["media"] = True
+        context.user_data["awaiting_promo_media"] = True
+        await query.edit_message_text(
+            "🖼️ Upload the image or GIF you want attached to the promotion. Images only; maximum 10 MB.",
+            reply_markup=back_keyboard(),
+        )
+        return
+    elif action in {"promo_addon_continue", "promo_addon_skip"}:
+        pending = context.user_data.get("pending_promo_checkout") or {}
+        values = context.user_data.setdefault("promo_addon_values", {})
+        if action == "promo_addon_skip":
+            values.clear()
+            context.user_data.pop("awaiting_promo_url", None)
+            context.user_data.pop("awaiting_promo_media", None)
+        if values.get("url") and not values.get("custom_url"):
+            await query.edit_message_text("Please add your HTTPS URL or choose Skip add-ons.")
+            return
+        if values.get("media") and not values.get("media_file_id"):
+            await query.edit_message_text("Please upload your image/GIF or choose Skip add-ons.")
+            return
+        context.user_data["promo_addons_confirmed"] = (
+            f"{pending.get('tier')}:{pending.get('duration')}:{pending.get('mint')}"
+        )
+        action = f"buy_duration:{pending.get('tier')}:{pending.get('duration')}"
     if action.startswith("queue_join:"):
         try:
             _, queue_tier, queue_duration = action.split(":")
@@ -1320,6 +1458,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if tier not in {"starter", "boost", "premium"} or duration_hours not in {3, 6, 12, 24}:
             await query.edit_message_text("Invalid package duration. Start again.")
             return
+        mint_for_addons = context.user_data.get("pending_ca")
+        addons_key = f"{tier}:{duration_hours}:{mint_for_addons}"
+        if context.user_data.get("promo_addons_confirmed") != addons_key:
+            context.user_data["pending_promo_checkout"] = {
+                "tier": tier, "duration": duration_hours, "mint": mint_for_addons,
+            }
+            context.user_data.setdefault("promo_addon_values", {})
+            await query.edit_message_text(
+                "➕ <b>Optional promotion add-ons</b>\n\n"
+                "One-hour pin: +0.3 SOL (included with Premium)\n"
+                "Custom website button: +0.1 SOL\n"
+                "Your image/GIF: +0.1 SOL\n\n"
+                "Choose any extras, then continue. Add-on prices are configurable by the owner.",
+                parse_mode="HTML",
+                reply_markup=promotion_addons_keyboard(tier, context.user_data["promo_addon_values"]),
+            )
+            return
         if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
             await query.edit_message_text(
                 "Paid checkout is not open yet. Please check back later.",
@@ -1414,12 +1569,34 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             )
             return
         try:
-            price_lamports = int(price * Decimal(1_000_000_000))
-            if Decimal(price_lamports) / Decimal(1_000_000_000) != price:
+            package_price_lamports = int(price * Decimal(1_000_000_000))
+            if Decimal(package_price_lamports) / Decimal(1_000_000_000) != price:
                 raise ValueError("Price must have no more than 9 decimal places")
+            addon_values = context.user_data.get("promo_addon_values") or {}
+            addon_lamports = 0
+            if addon_values.get("pin") and tier != "premium":
+                pin_price = Decimal(str(await pool.fetchval(
+                    "SELECT value FROM app_settings WHERE key='promo_addon_pin_1h'"
+                ) or "0.3"))
+                addon_lamports += int(pin_price * Decimal(1_000_000_000))
+            if addon_values.get("url"):
+                url_price = Decimal(str(await pool.fetchval(
+                    "SELECT value FROM app_settings WHERE key='promo_addon_custom_url'"
+                ) or "0.1"))
+                addon_lamports += int(url_price * Decimal(1_000_000_000))
+            if addon_values.get("media"):
+                media_price = Decimal(str(await pool.fetchval(
+                    "SELECT value FROM app_settings WHERE key='promo_addon_media'"
+                ) or "0.1"))
+                addon_lamports += int(media_price * Decimal(1_000_000_000))
+            price_lamports = package_price_lamports + addon_lamports
             order = await create_promotion_order(
                 pool, update.effective_user.id, mint, tier, price_lamports,
-                duration_hours=duration_hours,
+                duration_hours=duration_hours, add_on_lamports=addon_lamports,
+                package_price_lamports=package_price_lamports,
+                custom_url=addon_values.get("custom_url") if addon_values.get("url") else None,
+                media_file_id=addon_values.get("media_file_id") if addon_values.get("media") else None,
+                pin_addon=bool(addon_values.get("pin") and tier != "premium"),
             )
         except (PaymentConfigurationError, ValueError) as exc:
             log.warning("Could not create promotion order: %s", exc)
@@ -1753,6 +1930,7 @@ def main() -> None:
     app.add_handler(CommandHandler("promoremove", promoremove_command))
     app.add_handler(CommandHandler("refundrecord", refundrecord_command))
     app.add_handler(CallbackQueryHandler(callbacks))
+    app.add_handler(MessageHandler(filters.PHOTO | filters.Document.IMAGE, promotion_media_message))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, text_message))
     app.add_handler(ChatMemberHandler(on_my_chat_member, ChatMemberHandler.MY_CHAT_MEMBER))
     app.add_handler(MessageHandler(filters.StatusUpdate.MIGRATE, on_group_migrate))
