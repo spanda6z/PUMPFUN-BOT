@@ -104,15 +104,23 @@ async def configured_price(
 async def create_promotion_order(
     pool: asyncpg.Pool, user_id: int, mint: str, tier: str,
     price_lamports: int, *, duration_hours: int | None = None,
-    lifetime_minutes: int = 30,
+    lifetime_minutes: int = 30, add_on_lamports: int = 0,
+    package_price_lamports: int | None = None,
+    custom_url: str | None = None, media_file_id: str | None = None,
 ) -> dict:
     if tier not in TIER_DURATIONS:
         raise ValueError("Unknown promotion tier")
     duration = duration_hours if duration_hours is not None else TIER_DURATIONS[tier]
     if duration not in ALLOWED_DURATIONS:
         raise ValueError("Unsupported promotion duration")
-    if price_lamports <= 0 or lifetime_minutes < 1 or lifetime_minutes > 120:
+    if (price_lamports <= 0 or add_on_lamports < 0
+            or add_on_lamports > price_lamports
+            or lifetime_minutes < 1 or lifetime_minutes > 120):
         raise ValueError("Invalid order amount or lifetime")
+    if package_price_lamports is None:
+        package_price_lamports = price_lamports - add_on_lamports
+    if package_price_lamports <= 0 or package_price_lamports + add_on_lamports != price_lamports:
+        raise ValueError("Package and add-on amounts do not match total")
     if not os.getenv("SOLANA_RPC_URL", "").strip():
         raise PaymentConfigurationError("SOLANA_RPC_URL is not configured")
     cipher = _wallet_cipher()
@@ -127,10 +135,13 @@ async def create_promotion_order(
                 """SELECT id,wallet_address,amount_lamports,paid_lamports,duration_hours,expires_at,tier
                    FROM orders
                    WHERE user_id=$1 AND mint=$2 AND tier=$3 AND duration_hours=$4
+                     AND add_on_lamports=$5
+                     AND custom_url IS NOT DISTINCT FROM $6
+                     AND media_file_id IS NOT DISTINCT FROM $7
                      AND status IN ('awaiting_payment','underpaid')
                      AND expires_at > NOW()
                    ORDER BY created_at DESC LIMIT 1 FOR UPDATE""",
-                user_id, mint, tier, duration,
+                user_id, mint, tier, duration, add_on_lamports, custom_url, media_file_id,
             )
             if existing:
                 return {
@@ -169,12 +180,14 @@ async def create_promotion_order(
             await conn.execute(
                 """INSERT INTO orders
                    (id,user_id,mint,tier,duration_hours,amount_lamports,wallet_address,
-                    encrypted_secret,status,expires_at,package_price_sol)
+                    encrypted_secret,status,expires_at,package_price_sol,add_on_lamports,
+                    custom_url,media_file_id)
                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_payment',
-                          NOW() + ($9::int * INTERVAL '1 minute'),$10)""",
+                          NOW() + ($9::int * INTERVAL '1 minute'),$10,$11,$12,$13)""",
                 order_id, user_id, mint, tier, duration, price_lamports,
                 address, encrypted_secret, lifetime_minutes,
-                Decimal(price_lamports) / Decimal(LAMPORTS_PER_SOL),
+                Decimal(package_price_lamports) / Decimal(LAMPORTS_PER_SOL),
+                add_on_lamports, custom_url, media_file_id,
             )
             expiry = await conn.fetchval("SELECT expires_at FROM orders WHERE id=$1", order_id)
     return {
