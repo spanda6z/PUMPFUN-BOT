@@ -123,11 +123,13 @@ async def _publish_one(context, promotion) -> None:
     mint = escape(str(promotion["mint"]))
     market_url = str(token.get("url") or "")
     order_details = await pool.fetchrow(
-        "SELECT duration_hours,custom_url FROM orders WHERE id=$1",
+        "SELECT duration_hours,custom_url,media_file_id,pin_addon FROM orders WHERE id=$1",
         promotion["order_id"],
     )
     duration_hours = int(order_details["duration_hours"] or 3) if order_details else 3
     custom_url = str(order_details["custom_url"] or "").strip() if order_details else ""
+    media_file_id = str(order_details["media_file_id"] or "").strip() if order_details else ""
+    pin_addon = bool(order_details["pin_addon"]) if order_details else False
     rows = [
         "💎💎 <b>PROMOTED</b>",
         f"<b>{name} ({symbol})</b>",
@@ -151,10 +153,17 @@ async def _publish_one(context, promotion) -> None:
         buttons.append(InlineKeyboardButton("🌐 Website", url=custom_url))
     keyboard = InlineKeyboardMarkup([buttons]) if buttons else None
     try:
-        sent = await context.bot.send_message(
-            chat_id=channel_id, text="\n".join(rows), parse_mode="HTML",
-            reply_markup=keyboard, disable_web_page_preview=True,
-        )
+        post_text = "\n".join(rows)
+        if media_file_id:
+            sent = await context.bot.send_photo(
+                chat_id=channel_id, photo=media_file_id, caption=post_text,
+                parse_mode="HTML", reply_markup=keyboard,
+            )
+        else:
+            sent = await context.bot.send_message(
+                chat_id=channel_id, text=post_text, parse_mode="HTML",
+                reply_markup=keyboard, disable_web_page_preview=True,
+            )
     except Exception as exc:
         # Telegram timeouts may happen after the platform accepted the message.
         # Do not blindly retry and risk duplicate paid posts; send to manual review.
@@ -179,12 +188,13 @@ async def _publish_one(context, promotion) -> None:
            ),pinned_until=CASE WHEN tier='premium' THEN NOW()+(
              SELECT duration_hours * INTERVAL '1 hour'
              FROM orders WHERE id=$3
-           ) ELSE NULL END,
+           ) WHEN (SELECT pin_addon FROM orders WHERE id=$3) THEN NOW()+INTERVAL '1 hour'
+             ELSE NULL END,
            updated_at=NOW(),last_error=NULL
            WHERE id=$1 AND status='publishing'""",
         promotion["id"], sent.message_id, promotion["order_id"],
     )
-    if promotion["tier"] == "premium":
+    if promotion["tier"] == "premium" or pin_addon:
         try:
             await context.bot.pin_chat_message(
                 chat_id=channel_id, message_id=sent.message_id,
