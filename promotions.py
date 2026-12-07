@@ -55,13 +55,15 @@ async def _reserve_next(pool, tier: str):
             )
 
 
-async def _notify_user(bot, user_id: int, text: str, reply_markup=None) -> None:
+async def _notify_user(bot, user_id: int, text: str, reply_markup=None) -> bool:
     try:
         await bot.send_message(
             chat_id=user_id, text=text, parse_mode="HTML", reply_markup=reply_markup
         )
+        return True
     except Exception:
         log.exception("Could not notify promotion customer %s", user_id)
+        return False
 
 
 async def _publish_one(context, promotion) -> None:
@@ -333,7 +335,7 @@ async def promotion_lifecycle_job(context) -> None:
                RETURNING p.id,o.user_id,p.mint,p.tier"""
         )
         for reminder in reminders_due:
-            await _notify_user(
+            delivered = await _notify_user(
                 context.bot, reminder["user_id"],
                 "⏰ Your paid promotion for "
                 f"<code>{escape(str(reminder['mint']))}</code> ends in about 15 minutes. "
@@ -344,6 +346,11 @@ async def promotion_lifecycle_job(context) -> None:
                     )
                 ]]),
             )
+            if not delivered:
+                await pool.execute(
+                    "UPDATE promotions SET reminder_sent_at=NULL WHERE id=$1 AND status='live'",
+                    reminder["id"],
+                )
 
         # One-hour pin add-ons must unpin while the paid promotion itself
         # remains live. Premium's package pin lasts for the full package duration.
