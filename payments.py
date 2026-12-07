@@ -107,7 +107,7 @@ async def create_promotion_order(
     lifetime_minutes: int = 30, add_on_lamports: int = 0,
     package_price_lamports: int | None = None,
     custom_url: str | None = None, media_file_id: str | None = None,
-    pin_addon: bool = False,
+    pin_addon: bool = False, extension_of_promotion_id: UUID | None = None,
 ) -> dict:
     if tier not in TIER_DURATIONS:
         raise ValueError("Unknown promotion tier")
@@ -140,11 +140,12 @@ async def create_promotion_order(
                      AND custom_url IS NOT DISTINCT FROM $6
                      AND media_file_id IS NOT DISTINCT FROM $7
                      AND pin_addon=$8
+                     AND extension_of_promotion_id IS NOT DISTINCT FROM $9
                      AND status IN ('awaiting_payment','underpaid')
                      AND expires_at > NOW()
                    ORDER BY created_at DESC LIMIT 1 FOR UPDATE""",
                 user_id, mint, tier, duration, add_on_lamports, custom_url, media_file_id,
-                pin_addon,
+                pin_addon, extension_of_promotion_id,
             )
             if existing:
                 return {
@@ -184,13 +185,14 @@ async def create_promotion_order(
                 """INSERT INTO orders
                    (id,user_id,mint,tier,duration_hours,amount_lamports,wallet_address,
                     encrypted_secret,status,expires_at,package_price_sol,add_on_lamports,
-                    custom_url,media_file_id,pin_addon)
+                    custom_url,media_file_id,pin_addon,extension_of_promotion_id)
                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_payment',
-                          NOW() + ($9::int * INTERVAL '1 minute'),$10,$11,$12,$13,$14)""",
+                          NOW() + ($9::int * INTERVAL '1 minute'),$10,$11,$12,$13,$14,$15)""",
                 order_id, user_id, mint, tier, duration, price_lamports,
                 address, encrypted_secret, lifetime_minutes,
                 Decimal(package_price_lamports) / Decimal(LAMPORTS_PER_SOL),
                 add_on_lamports, custom_url, media_file_id, pin_addon,
+                extension_of_promotion_id,
             )
             expiry = await conn.fetchval("SELECT expires_at FROM orders WHERE id=$1", order_id)
     return {
@@ -420,14 +422,39 @@ async def reconcile_order(
                     current["id"], total, new_status,
                 )
                 if new_status in ("paid", "overpaid"):
-                    promotion_status = "queued" if new_status == "paid" else "payment_review"
-                    await conn.execute(
-                        """INSERT INTO promotions(id,order_id,mint,tier,starts_at,ends_at,status)
-                           VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),$6)
-                           ON CONFLICT(order_id) DO NOTHING""",
-                        uuid4(), current["id"], current["mint"], current["tier"],
-                        current["duration_hours"], promotion_status,
-                    )
+                    if new_status == "paid" and current["extension_of_promotion_id"]:
+                        extended = await conn.fetchval(
+                            """UPDATE promotions
+                               SET ends_at=GREATEST(ends_at,NOW())+($2::int * INTERVAL '1 hour'),
+                                   pinned_until=CASE WHEN tier='premium'
+                                     THEN GREATEST(COALESCE(pinned_until,ends_at),NOW())
+                                          +($2::int * INTERVAL '1 hour')
+                                     ELSE pinned_until END,
+                                   reminder_sent_at=NULL,updated_at=NOW()
+                               WHERE id=$1 AND status='live'
+                               RETURNING id""",
+                            current["extension_of_promotion_id"], current["duration_hours"],
+                        )
+                        if not extended:
+                            # If the original placement ended while checkout was
+                            # pending, queue a fresh paid placement rather than
+                            # silently crediting an extension that cannot go live.
+                            await conn.execute(
+                                """INSERT INTO promotions(id,order_id,mint,tier,starts_at,ends_at,status)
+                                   VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),'queued')
+                                   ON CONFLICT(order_id) DO NOTHING""",
+                                uuid4(), current["id"], current["mint"], current["tier"],
+                                current["duration_hours"],
+                            )
+                    else:
+                        promotion_status = "queued" if new_status == "paid" else "payment_review"
+                        await conn.execute(
+                            """INSERT INTO promotions(id,order_id,mint,tier,starts_at,ends_at,status)
+                               VALUES($1,$2,$3,$4,NOW(),NOW()+($5::int * INTERVAL '1 hour'),$6)
+                               ON CONFLICT(order_id) DO NOTHING""",
+                            uuid4(), current["id"], current["mint"], current["tier"],
+                            current["duration_hours"], promotion_status,
+                        )
                 added += 1
     return added
 
