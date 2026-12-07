@@ -20,6 +20,7 @@ from solders.keypair import Keypair
 log = logging.getLogger(__name__)
 LAMPORTS_PER_SOL = 1_000_000_000
 TIER_DURATIONS = {"starter": 6, "boost": 12, "premium": 24}
+ALLOWED_DURATIONS = (3, 6, 12, 24)
 
 
 class PaymentConfigurationError(RuntimeError):
@@ -61,10 +62,19 @@ def classify_payment(
     return "overpaid"
 
 
-async def configured_price(pool: asyncpg.Pool, tier: str) -> Decimal | None:
+async def configured_price(
+    pool: asyncpg.Pool, tier: str, duration_hours: int | None = None,
+) -> Decimal | None:
     if tier not in TIER_DURATIONS:
         raise ValueError("Unknown promotion tier")
-    value = await pool.fetchval("SELECT value FROM app_settings WHERE key=$1", f"promo_price_{tier}")
+    if duration_hours is not None and duration_hours not in ALLOWED_DURATIONS:
+        raise ValueError("Unsupported promotion duration")
+    key = f"promo_price_{tier}_{duration_hours}h" if duration_hours else f"promo_price_{tier}"
+    value = await pool.fetchval("SELECT value FROM app_settings WHERE key=$1", key)
+    if value is None and duration_hours is not None:
+        value = await pool.fetchval(
+            "SELECT value FROM app_settings WHERE key=$1", f"promo_price_{tier}"
+        )
     if value is None:
         return None
     try:
@@ -79,16 +89,19 @@ async def configured_price(pool: asyncpg.Pool, tier: str) -> Decimal | None:
 
 async def create_promotion_order(
     pool: asyncpg.Pool, user_id: int, mint: str, tier: str,
-    price_lamports: int, *, lifetime_minutes: int = 30,
+    price_lamports: int, *, duration_hours: int | None = None,
+    lifetime_minutes: int = 30,
 ) -> dict:
     if tier not in TIER_DURATIONS:
         raise ValueError("Unknown promotion tier")
+    duration = duration_hours if duration_hours is not None else TIER_DURATIONS[tier]
+    if duration not in ALLOWED_DURATIONS:
+        raise ValueError("Unsupported promotion duration")
     if price_lamports <= 0 or lifetime_minutes < 1 or lifetime_minutes > 120:
         raise ValueError("Invalid order amount or lifetime")
     if not os.getenv("SOLANA_RPC_URL", "").strip():
         raise PaymentConfigurationError("SOLANA_RPC_URL is not configured")
     cipher = _wallet_cipher()
-    duration = TIER_DURATIONS[tier]
     async with pool.acquire() as conn:
         async with conn.transaction():
             # Prevent double-clicks from creating multiple deposit addresses and
@@ -127,6 +140,14 @@ async def create_promotion_order(
             )
             if int(open_orders or 0) >= 3:
                 raise ValueError("You already have three open promotion orders")
+            open_mint_orders = await conn.fetchval(
+                """SELECT COUNT(*) FROM orders
+                   WHERE mint=$1 AND status IN ('awaiting_payment','underpaid')
+                     AND expires_at > NOW()""",
+                mint,
+            )
+            if int(open_mint_orders or 0) >= 10:
+                raise ValueError("This coin already has the maximum number of open promotion orders")
             keypair = Keypair()
             address = str(keypair.pubkey())
             encrypted_secret = cipher.encrypt(keypair.to_bytes()).decode("ascii")
@@ -134,11 +155,12 @@ async def create_promotion_order(
             await conn.execute(
                 """INSERT INTO orders
                    (id,user_id,mint,tier,duration_hours,amount_lamports,wallet_address,
-                    encrypted_secret,status,expires_at)
+                    encrypted_secret,status,expires_at,package_price_sol)
                    VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_payment',
-                          NOW() + ($9::int * INTERVAL '1 minute'))""",
+                          NOW() + ($9::int * INTERVAL '1 minute'),$10)""",
                 order_id, user_id, mint, tier, duration, price_lamports,
                 address, encrypted_secret, lifetime_minutes,
+                Decimal(price_lamports) / Decimal(LAMPORTS_PER_SOL),
             )
             expiry = await conn.fetchval("SELECT expires_at FROM orders WHERE id=$1", order_id)
     return {
@@ -327,6 +349,13 @@ async def reconcile_order(
                 # before the deadline, even if the next poll runs after expiry.
                 late = payment_time > current["expires_at"]
                 payment_status = "late" if late else "confirmed"
+                claimed = await conn.fetchval(
+                    """INSERT INTO payment_signature_claims(signature,order_id)
+                       VALUES($1,$2) ON CONFLICT(signature) DO NOTHING RETURNING TRUE""",
+                    signature, current["id"],
+                )
+                if not claimed:
+                    continue
                 inserted = await conn.fetchval(
                     """INSERT INTO payments(signature,order_id,lamports,status,raw,block_time)
                        VALUES($1,$2,$3,$4,$5::jsonb,$6)
