@@ -62,6 +62,20 @@ def classify_payment(
     return "overpaid"
 
 
+async def configured_min_liquidity(pool: asyncpg.Pool) -> Decimal:
+    value = await pool.fetchval(
+        "SELECT value FROM app_settings WHERE key='promo_min_liquidity_usd'"
+    )
+    try:
+        amount = Decimal(str(value if value is not None else "5000"))
+        if not amount.is_finite() or amount < 0:
+            raise ValueError("invalid minimum liquidity")
+        return amount
+    except Exception:
+        log.exception("Invalid configured promotion minimum liquidity")
+        return Decimal("5000")
+
+
 async def configured_price(
     pool: asyncpg.Pool, tier: str, duration_hours: int | None = None,
 ) -> Decimal | None:
