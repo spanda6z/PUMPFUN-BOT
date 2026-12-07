@@ -121,19 +121,34 @@ async def _publish_one(context, promotion) -> None:
     symbol = escape(str(token.get("symbol") or "TOKEN"))
     mint = escape(str(promotion["mint"]))
     market_url = str(token.get("url") or "")
+    order_details = await pool.fetchrow(
+        "SELECT duration_hours,custom_url FROM orders WHERE id=$1",
+        promotion["order_id"],
+    )
+    duration_hours = int(order_details["duration_hours"] or 3) if order_details else 3
+    custom_url = str(order_details["custom_url"] or "").strip() if order_details else ""
     rows = [
-        "🟡 <b>SPONSORED · PROMOTED</b>",
+        "💎💎 <b>PROMOTED</b>",
         f"<b>{name} ({symbol})</b>",
-        f"Liquidity: ${liquidity:,.0f}",
+        f"<i>Sponsored · {duration_hours} hours</i>",
         f"Market cap/FDV: ${float(token.get('market_cap_usd') or 0):,.0f}",
         f"CA: <code>{mint}</code>",
-        "<i>Paid placement. This does not affect the organic trending ranking.</i>",
+        "<i>Paid promotion, not organic trending.</i>",
     ]
-    keyboard = None
+    buttons = []
+    try:
+        bot_username = (await context.bot.get_me()).username
+    except Exception:
+        bot_username = None
+    if bot_username:
+        buttons.append(InlineKeyboardButton(
+            "🛒 Buy", url=f"https://t.me/{bot_username}?start=promote_{promotion['mint']}"
+        ))
     if market_url.startswith("https://dexscreener.com/solana/"):
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("📈 View chart", url=market_url)
-        ]])
+        buttons.append(InlineKeyboardButton("📈 Chart", url=market_url))
+    if custom_url.startswith("https://"):
+        buttons.append(InlineKeyboardButton("🌐 Website", url=custom_url))
+    keyboard = InlineKeyboardMarkup([buttons]) if buttons else None
     try:
         sent = await context.bot.send_message(
             chat_id=channel_id, text="\n".join(rows), parse_mode="HTML",
@@ -160,10 +175,22 @@ async def _publish_one(context, promotion) -> None:
            starts_at=NOW(),ends_at=NOW()+(
              SELECT duration_hours * INTERVAL '1 hour'
              FROM orders WHERE id=$3
-           ),updated_at=NOW(),last_error=NULL
+           ),pinned_until=CASE WHEN tier='premium' THEN NOW()+(
+             SELECT duration_hours * INTERVAL '1 hour'
+             FROM orders WHERE id=$3
+           ) ELSE NULL END,
+           updated_at=NOW(),last_error=NULL
            WHERE id=$1 AND status='publishing'""",
         promotion["id"], sent.message_id, promotion["order_id"],
     )
+    if promotion["tier"] == "premium":
+        try:
+            await context.bot.pin_chat_message(
+                chat_id=channel_id, message_id=sent.message_id,
+                disable_notification=True,
+            )
+        except Exception:
+            log.exception("Could not pin premium promotion %s", promotion["id"])
     order = await pool.fetchrow(
         "SELECT user_id FROM orders WHERE id=$1", promotion["order_id"]
     )
