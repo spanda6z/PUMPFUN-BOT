@@ -1506,12 +1506,23 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "tier": tier, "duration": duration_hours, "mint": mint_for_addons,
             }
             context.user_data.setdefault("promo_addon_values", {})
+            addon_pool = context.application.bot_data["db"]
+            pin_amount = Decimal(str(await addon_pool.fetchval(
+                "SELECT value FROM app_settings WHERE key='promo_addon_pin_1h'"
+            ) or "0.3"))
+            url_amount = Decimal(str(await addon_pool.fetchval(
+                "SELECT value FROM app_settings WHERE key='promo_addon_custom_url'"
+            ) or "0.1"))
+            media_amount = Decimal(str(await addon_pool.fetchval(
+                "SELECT value FROM app_settings WHERE key='promo_addon_media'"
+            ) or "0.1"))
+            pin_label = "Included with Premium" if tier == "premium" else f"{pin_amount} SOL"
             await query.edit_message_text(
                 "➕ <b>Optional promotion add-ons</b>\n\n"
-                "One-hour pin: +0.3 SOL (included with Premium)\n"
-                "Custom website button: +0.1 SOL\n"
-                "Your image/GIF: +0.1 SOL\n\n"
-                "Choose any extras, then continue. Add-on prices are configurable by the owner.",
+                f"One-hour pin: {pin_label}\n"
+                f"Custom website button: {url_amount} SOL\n"
+                f"Your image/GIF: {media_amount} SOL\n\n"
+                "Choose any extras, then continue. The final amount is itemized before the deposit address.",
                 parse_mode="HTML",
                 reply_markup=promotion_addons_keyboard(tier, context.user_data["promo_addon_values"]),
             )
@@ -1661,7 +1672,9 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await query.edit_message_text(
             "💎 <b>Promotion order created</b>\n\n"
             f"Tier: <b>{escape(tier.title())}</b> · {order['duration_hours']} hours\n"
-            f"Amount due: <b>{order['amount_sol']:.9f} SOL</b>\n"
+            f"Package: {Decimal(package_price_lamports) / Decimal(1_000_000_000):.9f} SOL\n"
+            f"Add-ons: {Decimal(addon_lamports) / Decimal(1_000_000_000):.9f} SOL\n"
+            f"Total due: <b>{order['amount_sol']:.9f} SOL</b>\n"
             f"Deposit address:\n<code>{order['wallet_address']}</code>\n\n"
             f"Order expires: <b>{order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}</b>\n"
             f"Network: <b>{escape(os.getenv('SOLANA_CLUSTER', 'mainnet-beta'))}</b>\n"
