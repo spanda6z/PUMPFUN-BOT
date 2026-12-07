@@ -1079,14 +1079,20 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
                 parse_mode="HTML", disable_web_page_preview=True
             )
             return
+        context.user_data["pending_promo_token"] = {
+            "mint": text,
+            "name": str(token.get("name") or "Unknown"),
+            "symbol": str(token.get("symbol") or "TOKEN"),
+            "liquidity_usd": float(token.get("liquidity_usd") or 0),
+            "market_cap_usd": float(token.get("market_cap_usd") or 0),
+        }
         await message.reply_text(
-            "✅ Token passed the initial checks. Choose a promotion package.\n\n"
-            + details,
+            "🔎 <b>Confirm this coin</b>\n\n" + details
+            + "\n\nIs this your coin?",
             parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Starter", callback_data="buy_starter")],
-                [InlineKeyboardButton("Boost", callback_data="buy_boost")],
-                [InlineKeyboardButton("Premium", callback_data="buy_premium")],
+                [InlineKeyboardButton("✅ Yes, continue", callback_data="promote_confirm")],
+                [InlineKeyboardButton("✏️ No, change coin", callback_data="promote_change")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
             ])
         )
@@ -1248,15 +1254,34 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             f"✅ <b>Buy bot setup complete</b>\n\nGroup: <b>{escape(str(group_chat.title or chat_id))}</b>\nToken: <b>{escape(str(token['name']))} ({escape(str(token['symbol']))})</b>\nCA: <code>{escape(mint)}</code>\n\nBuy alerts are now configured for this group. Group admins can use /settings to customize alerts.",
             parse_mode="HTML",
         )
-    elif action in {"buy_starter", "buy_boost", "buy_premium"}:
-        try:
-            _, tier, duration_text = action.split(":")
-            duration_hours = int(duration_text)
-        except (ValueError, TypeError):
-            await query.edit_message_text("Invalid package duration. Start again.")
+    elif action == "promote_confirm":
+        selected = context.user_data.get("pending_promo_token")
+        if not selected or selected.get("mint") != context.user_data.get("pending_ca"):
+            await query.edit_message_text("Your coin selection expired. Start /promote again.")
             return
-        if tier not in {"starter", "boost", "premium"} or duration_hours not in {3, 6, 12, 24}:
-            await query.edit_message_text("Invalid package duration. Start again.")
+        await query.edit_message_text(
+            "💎 <b>Choose your promotion package</b>\n\n"
+            f"<b>{escape(selected['name'])}</b> ({escape(selected['symbol'])})\n"
+            f"CA: <code>{escape(selected['mint'])}</code>",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("Starter", callback_data="buy_starter")],
+                [InlineKeyboardButton("Boost", callback_data="buy_boost")],
+                [InlineKeyboardButton("Premium", callback_data="buy_premium")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="promote")],
+            ]),
+        )
+    elif action == "promote_change":
+        context.user_data.pop("pending_promo_token", None)
+        context.user_data["awaiting_ca"] = "promote"
+        await query.edit_message_text(
+            "💎 <b>Buy Trending</b>\nSend me the contract address of the coin you want promoted.",
+            parse_mode="HTML", reply_markup=back_keyboard(),
+        )
+    elif action in {"buy_starter", "buy_boost", "buy_premium"}:
+        tier = action.removeprefix("buy_")
+        if tier not in {"starter", "boost", "premium"}:
+            await query.edit_message_text("Invalid package. Start again.")
             return
         mint = context.user_data.get("pending_ca")
         if not mint or not CA_RE.fullmatch(str(mint)):
@@ -1274,6 +1299,15 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
             ]),
         )
     elif action.startswith("buy_duration:"):
+        try:
+            _, tier, duration_text = action.split(":")
+            duration_hours = int(duration_text)
+        except (ValueError, TypeError):
+            await query.edit_message_text("Invalid package duration. Start again.")
+            return
+        if tier not in {"starter", "boost", "premium"} or duration_hours not in {3, 6, 12, 24}:
+            await query.edit_message_text("Invalid package duration. Start again.")
+            return
         if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
             await query.edit_message_text(
                 "Paid checkout is not open yet. Please check back later.",
@@ -1304,7 +1338,6 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "The promotion channel is temporarily unavailable. Please try again later."
             )
             return
-        tier = action.removeprefix("buy_")
         mint = context.user_data.get("pending_ca")
         if not mint or not CA_RE.fullmatch(str(mint)):
             await query.edit_message_text("Your token selection expired. Start /promote again.")
