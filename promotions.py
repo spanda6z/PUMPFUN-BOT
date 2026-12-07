@@ -10,6 +10,7 @@ from html import escape
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from market import lookup_token
+from payments import configured_min_liquidity
 
 log = logging.getLogger(__name__)
 TIERS = ("starter", "boost", "premium")
@@ -97,7 +98,7 @@ async def _publish_one(context, promotion) -> None:
             promotion["id"],
         )
         return
-    minimum_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
+    minimum_liquidity = float(await configured_min_liquidity(pool))
     liquidity = float(token.get("liquidity_usd") or 0)
     if liquidity < minimum_liquidity:
         await pool.execute(
