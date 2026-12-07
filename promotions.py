@@ -55,9 +55,11 @@ async def _reserve_next(pool, tier: str):
             )
 
 
-async def _notify_user(bot, user_id: int, text: str) -> None:
+async def _notify_user(bot, user_id: int, text: str, reply_markup=None) -> None:
     try:
-        await bot.send_message(chat_id=user_id, text=text, parse_mode="HTML")
+        await bot.send_message(
+            chat_id=user_id, text=text, parse_mode="HTML", reply_markup=reply_markup
+        )
     except Exception:
         log.exception("Could not notify promotion customer %s", user_id)
 
@@ -320,6 +322,27 @@ async def promotion_lifecycle_job(context) -> None:
                 context.bot, int(owner),
                 "⚠️ One or more paid promotion publishes have uncertain outcomes. Review promotion IDs: "
                 + ", ".join(str(row["id"]) for row in uncertain[:10]),
+            )
+
+        reminders_due = await pool.fetch(
+            """UPDATE promotions p SET reminder_sent_at=NOW(),updated_at=NOW()
+               FROM orders o
+               WHERE o.id=p.order_id AND p.status='live'
+                 AND p.ends_at>NOW() AND p.ends_at<=NOW()+INTERVAL '15 minutes'
+                 AND p.reminder_sent_at IS NULL
+               RETURNING p.id,o.user_id,p.mint,p.tier"""
+        )
+        for reminder in reminders_due:
+            await _notify_user(
+                context.bot, reminder["user_id"],
+                "⏰ Your paid promotion for "
+                f"<code>{escape(str(reminder['mint']))}</code> ends in about 15 minutes. "
+                "You can extend it with the same tier and duration.",
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton(
+                        "Extend promotion", callback_data=f"extend:{reminder['id']}"
+                    )
+                ]]),
             )
 
         # One-hour pin add-ons must unpin while the paid promotion itself
