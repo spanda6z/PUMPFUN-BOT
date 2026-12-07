@@ -741,6 +741,43 @@ async def price_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     label = f"{tier.title()} {duration}h" if duration else tier.title()
     await update.effective_message.reply_text(f"{label} price saved: {amount} SOL.")
 
+async def addonprice_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text("Not authorized.")
+        return
+    if len(context.args) != 2 or context.args[0].lower() not in {"pin", "url", "media"}:
+        await update.effective_message.reply_text(
+            "Usage: /addonprice <pin|url|media> <SOL> (use 0 to disable)"
+        )
+        return
+    addon_name = context.args[0].lower()
+    try:
+        amount = Decimal(context.args[1])
+    except InvalidOperation:
+        amount = Decimal("-1")
+    if not amount.is_finite() or amount < 0 or amount > Decimal("100000"):
+        await update.effective_message.reply_text("Add-on price must be between 0 and 100000 SOL.")
+        return
+    keys = {
+        "pin": "promo_addon_pin_1h",
+        "url": "promo_addon_custom_url",
+        "media": "promo_addon_media",
+    }
+    key = keys[addon_name]
+    pool = context.application.bot_data["db"]
+    await pool.execute(
+        """INSERT INTO app_settings(key,value) VALUES($1,$2)
+           ON CONFLICT(key) DO UPDATE SET value=EXCLUDED.value,updated_at=NOW()""",
+        key, str(amount),
+    )
+    await pool.execute(
+        """INSERT INTO admin_audit_log(actor_user_id,action,target,details)
+           VALUES($1,'set_promo_addon_price',$2,jsonb_build_object('sol',$3))""",
+        update.effective_user.id, key, str(amount),
+    )
+    await update.effective_message.reply_text(f"{addon_name.title()} add-on price saved: {amount} SOL.")
+
+
 async def minliquidity_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     if not is_owner(update.effective_user.id):
         await update.effective_message.reply_text("Not authorized.")
@@ -1927,6 +1964,7 @@ def main() -> None:
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CommandHandler("order", order_command))
     app.add_handler(CommandHandler("price", price_command))
+    app.add_handler(CommandHandler("addonprice", addonprice_command))
     app.add_handler(CommandHandler("minliquidity", minliquidity_command))
     app.add_handler(CommandHandler("slots", slots_command))
     app.add_handler(CommandHandler("ban", ban_command))
