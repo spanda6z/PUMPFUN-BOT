@@ -190,6 +190,7 @@ async def _publish_one(context, promotion) -> None:
              FROM orders WHERE id=$3
            ) WHEN (SELECT pin_addon FROM orders WHERE id=$3) THEN NOW()+INTERVAL '1 hour'
              ELSE NULL END,
+           reposted_at=CASE WHEN tier='boost' THEN NOW() ELSE reposted_at END,
            updated_at=NOW(),last_error=NULL
            WHERE id=$1 AND status='publishing'""",
         promotion["id"], sent.message_id, promotion["order_id"],
@@ -210,6 +211,78 @@ async def _publish_one(context, promotion) -> None:
             context.bot, order["user_id"],
             f"✅ Your sponsored promotion for <code>{mint}</code> is now live in the trending channel.",
         )
+
+
+async def _repost_due_boosts(context, pool, channel_id: str) -> None:
+    """Refresh live Boost placements hourly without changing their paid end time."""
+    due = await pool.fetch(
+        """UPDATE promotions p SET reposted_at=NOW(),updated_at=NOW()
+           FROM orders o
+           WHERE o.id=p.order_id AND p.tier='boost' AND p.status='live'
+             AND p.ends_at>NOW()
+             AND (p.reposted_at IS NULL OR p.reposted_at<=NOW()-INTERVAL '1 hour')
+           RETURNING p.id,p.mint,p.channel_message_id,o.duration_hours,
+                     o.custom_url,o.media_file_id"""
+    )
+    for row in due:
+        try:
+            token = await lookup_token(row["mint"])
+            if not token:
+                raise RuntimeError("Market pair unavailable during Boost repost")
+            name = escape(str(token.get("name") or "Unknown"))
+            symbol = escape(str(token.get("symbol") or "TOKEN"))
+            mint = escape(str(row["mint"]))
+            duration = int(row["duration_hours"] or 3)
+            chart = str(token.get("url") or "")
+            custom_url = str(row["custom_url"] or "").strip()
+            buttons = []
+            bot_username = (await context.bot.get_me()).username
+            if bot_username:
+                buttons.append(InlineKeyboardButton(
+                    "🛒 Buy", url=f"https://t.me/{bot_username}?start=promote_{row['mint']}"
+                ))
+            if chart.startswith("https://dexscreener.com/solana/"):
+                buttons.append(InlineKeyboardButton("📈 Chart", url=chart))
+            if custom_url.startswith("https://"):
+                buttons.append(InlineKeyboardButton("🌐 Website", url=custom_url))
+            keyboard = InlineKeyboardMarkup([buttons]) if buttons else None
+            caption = "\n".join([
+                "💎💎 <b>PROMOTED</b>",
+                f"<b>{name} ({symbol})</b>",
+                f"<i>Sponsored · {duration} hours</i>",
+                f"Market cap/FDV: ${float(token.get('market_cap_usd') or 0):,.0f}",
+                f"CA: <code>{mint}</code>",
+                "<i>Paid promotion, not organic trending.</i>",
+            ])
+            if row["media_file_id"]:
+                sent = await context.bot.send_photo(
+                    chat_id=channel_id, photo=row["media_file_id"],
+                    caption=caption, parse_mode="HTML", reply_markup=keyboard,
+                )
+            else:
+                sent = await context.bot.send_message(
+                    chat_id=channel_id, text=caption, parse_mode="HTML",
+                    reply_markup=keyboard, disable_web_page_preview=True,
+                )
+            if row["channel_message_id"]:
+                try:
+                    await context.bot.delete_message(
+                        chat_id=channel_id, message_id=row["channel_message_id"]
+                    )
+                except Exception:
+                    log.exception("Could not delete previous Boost post %s", row["id"])
+            await pool.execute(
+                """UPDATE promotions SET channel_message_id=$2,reposted_at=NOW(),updated_at=NOW()
+                   WHERE id=$1 AND status='live'""",
+                row["id"], sent.message_id,
+            )
+        except Exception:
+            log.exception("Boost hourly repost failed for promotion %s", row["id"])
+            await pool.execute(
+                """UPDATE promotions SET reposted_at=NOW()-INTERVAL '55 minutes'
+                   WHERE id=$1 AND status='live'""",
+                row["id"],
+            )
 
 
 async def promotion_lifecycle_job(context) -> None:
@@ -318,6 +391,7 @@ async def promotion_lifecycle_job(context) -> None:
                 log.exception("Could not mark expired promotion %s in channel; will retry", row["id"])
 
         if channel_id and os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() in {"1", "true", "yes"}:
+            await _repost_due_boosts(context, pool, channel_id)
             for tier in TIERS:
                 promotion = await _reserve_next(pool, tier)
                 if promotion:
