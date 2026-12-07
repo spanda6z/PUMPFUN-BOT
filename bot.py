@@ -38,6 +38,8 @@ logging.basicConfig(
 for _logger_name in ("httpx", "httpcore"):
     logging.getLogger(_logger_name).setLevel(logging.WARNING)
 log = logging.getLogger("pumpfun_bot")
+_HELIUS_SYNC_COOLDOWN_UNTIL = 0.0
+_HELIUS_SYNC_FAILURES = 0
 
 WELCOME = (
     "Welcome to Pumpfun Bot! Track every buy on your token, see what's "
@@ -161,17 +163,14 @@ async def sync_webhook_safely(pool, reason: str) -> str | None:
     if not os.getenv("HELIUS_API_KEY", "").strip():
         log.warning("Helius webhook sync skipped after %s: HELIUS_API_KEY is not configured", reason)
         return None
-    app_data = getattr(getattr(pool, "_bot_application", None), "bot_data", None)
-    # The scheduler context is not available to all callers, so share cooldown
-    # state on the pool object, which is process-local and stable for this app.
+    global _HELIUS_SYNC_COOLDOWN_UNTIL, _HELIUS_SYNC_FAILURES
     now = time.monotonic()
-    cooldown_until = getattr(pool, "_helius_sync_cooldown_until", 0.0)
-    if now < cooldown_until:
+    if now < _HELIUS_SYNC_COOLDOWN_UNTIL:
         return None
     try:
         result = await sync_helius_webhook(pool)
-        setattr(pool, "_helius_sync_failures", 0)
-        setattr(pool, "_helius_sync_cooldown_until", 0.0)
+        _HELIUS_SYNC_FAILURES = 0
+        _HELIUS_SYNC_COOLDOWN_UNTIL = 0.0
         log.info("Helius webhook synchronized after %s: %s", reason, result)
         return result
     except HeliusConfigError as exc:
@@ -179,10 +178,9 @@ async def sync_webhook_safely(pool, reason: str) -> str | None:
     except Exception as exc:
         message = str(exc).lower()
         if "http 429" in message or "max usage" in message or "rate limit" in message:
-            failures = min(10, int(getattr(pool, "_helius_sync_failures", 0)) + 1)
-            delay = min(3600, 60 * (2 ** min(failures - 1, 6)))
-            setattr(pool, "_helius_sync_failures", failures)
-            setattr(pool, "_helius_sync_cooldown_until", now + delay)
+            _HELIUS_SYNC_FAILURES = min(10, _HELIUS_SYNC_FAILURES + 1)
+            delay = min(3600, 60 * (2 ** min(_HELIUS_SYNC_FAILURES - 1, 6)))
+            _HELIUS_SYNC_COOLDOWN_UNTIL = now + delay
             log.warning(
                 "Helius webhook API is rate-limited; next sync attempt in %s seconds",
                 delay,
