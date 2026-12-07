@@ -1000,7 +1000,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     action = context.user_data.get("awaiting_ca")
     if not CA_RE.fullmatch(text):
         if action:
-            await message.reply_text("That doesn't look like a Solana address. Please try again.")
+            await message.reply_text("That doesn't look like a Solana address.")
         return
     context.user_data["pending_ca"] = text
     context.user_data.pop("awaiting_ca", None)
@@ -1034,7 +1034,7 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
     elif action == "promote":
         pool = context.application.bot_data["db"]
         if await pool.fetchval("SELECT 1 FROM token_bans WHERE mint=$1", text):
-            await message.reply_text("This token is not eligible for promotion.")
+            await message.reply_text("This coin can't be promoted.")
             return
         min_liquidity = float(os.getenv("MIN_PROMO_LIQUIDITY_USD", "5000"))
         if float(token.get("liquidity_usd") or 0) < min_liquidity:
@@ -1044,13 +1044,13 @@ async def text_message(update: Update, context: ContextTypes.DEFAULT_TYPE) -> No
             )
             return
         await message.reply_text(
-            "✅ Token passed the initial checks. Choose a promotion tier below.\n\n"
+            "✅ Token passed the initial checks. Choose a promotion package.\n\n"
             + details,
             parse_mode="HTML", disable_web_page_preview=True,
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Starter · 6 hours", callback_data="buy_starter")],
-                [InlineKeyboardButton("Boost · 12 hours", callback_data="buy_boost")],
-                [InlineKeyboardButton("Premium · 24 hours", callback_data="buy_premium")],
+                [InlineKeyboardButton("Starter", callback_data="buy_starter")],
+                [InlineKeyboardButton("Boost", callback_data="buy_boost")],
+                [InlineKeyboardButton("Premium", callback_data="buy_premium")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
             ])
         )
