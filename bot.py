@@ -1373,6 +1373,65 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         except (ValueError, TypeError):
             await query.edit_message_text("That queue request is no longer valid. Please choose your package again.")
             return
+    if action.startswith("extend:"):
+        if not update.effective_chat or update.effective_chat.type != "private":
+            await query.edit_message_text("Open this extension request in a private chat with the bot.")
+            return
+        try:
+            promotion_id = UUID(action.split(":", 1)[1])
+        except (ValueError, TypeError):
+            await query.edit_message_text("That extension request is invalid.")
+            return
+        pool = context.application.bot_data["db"]
+        promotion = await pool.fetchrow(
+            """SELECT p.id,p.mint,p.tier,p.ends_at,o.user_id,o.duration_hours
+               FROM promotions p JOIN orders o ON o.id=p.order_id
+               WHERE p.id=$1 AND p.status='live' AND p.ends_at>NOW()""",
+            promotion_id,
+        )
+        if not promotion or int(promotion["user_id"]) != int(update.effective_user.id):
+            await query.edit_message_text("This promotion is no longer eligible for extension.")
+            return
+        if os.getenv("ENABLE_PROMOTION_CHECKOUT", "false").strip().lower() not in {"1", "true", "yes"}:
+            await query.edit_message_text("Promotion extensions are temporarily unavailable.")
+            return
+        if not os.getenv("SOLANA_RPC_URL", "").strip():
+            await query.edit_message_text("Checkout is not configured. Please contact support.")
+            return
+        duration = int(promotion["duration_hours"])
+        price = await configured_price(pool, str(promotion["tier"]), duration)
+        if price is None:
+            await query.edit_message_text("The current package price is unavailable. Please contact support.")
+            return
+        try:
+            package_lamports = int(price * Decimal(1_000_000_000))
+            if Decimal(package_lamports) / Decimal(1_000_000_000) != price:
+                raise ValueError("Price precision exceeds lamports")
+            order = await create_promotion_order(
+                pool, update.effective_user.id, str(promotion["mint"]),
+                str(promotion["tier"]), package_lamports,
+                duration_hours=duration, lifetime_minutes=15,
+                package_price_lamports=package_lamports,
+                extension_of_promotion_id=promotion_id,
+            )
+        except (PaymentConfigurationError, ValueError) as exc:
+            log.warning("Could not create promotion extension order: %s", exc)
+            await query.edit_message_text("Extension checkout is temporarily unavailable. Please contact support.")
+            return
+        await query.edit_message_text(
+            "💎 <b>Promotion extension order created</b>\n\n"
+            f"Tier: <b>{escape(str(promotion['tier']).title())}</b> · {duration} hours\n"
+            f"Amount due: <b>{order['amount_sol']:.9f} SOL</b>\n"
+            f"Deposit address:\n<code>{order['wallet_address']}</code>\n\n"
+            f"Payment deadline: <b>{order['expires_at'].strftime('%Y-%m-%d %H:%M UTC')}</b>\n"
+            "Once payment is finalized, this live promotion's end time will be extended.",
+            parse_mode="HTML", disable_web_page_preview=True,
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📋 My Promotions", callback_data="mypromos")],
+                [InlineKeyboardButton("⬅️ Main menu", callback_data="menu")],
+            ]),
+        )
+        return
     if action == "menu":
         await show_menu(update, context, edit=True)
     elif action == "track":
