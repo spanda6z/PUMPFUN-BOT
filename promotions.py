@@ -253,10 +253,10 @@ async def promotion_lifecycle_job(context) -> None:
             """UPDATE promotions p SET status='expired',expiry_edit_pending=TRUE,updated_at=NOW()
                FROM orders o
                WHERE o.id=p.order_id AND p.status='live' AND p.ends_at <= NOW()
-               RETURNING p.id,o.user_id,p.mint,p.tier,p.channel_message_id"""
+               RETURNING p.id,o.user_id,p.mint,p.tier,p.channel_message_id,o.pin_addon"""
         )
         for row in expired:
-            if row["tier"] == "premium" and row["channel_message_id"] and channel_id:
+            if (row["tier"] == "premium" or row["pin_addon"]) and row["channel_message_id"] and channel_id:
                 try:
                     await context.bot.unpin_chat_message(
                         chat_id=channel_id, message_id=row["channel_message_id"]
