@@ -536,7 +536,10 @@ async def render_user_promotions(pool, user_id: int) -> str:
                   o.wallet_address,o.status,o.expires_at,o.created_at,
                   p.status AS promotion_status,p.starts_at,p.ends_at
            FROM orders o LEFT JOIN promotions p
-             ON p.order_id=o.id OR p.id=o.extension_of_promotion_id
+             ON p.order_id=o.id OR (
+               p.id=o.extension_of_promotion_id
+               AND NOT EXISTS(SELECT 1 FROM promotions p2 WHERE p2.order_id=o.id)
+             )
            WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 10""",
         user_id,
     )
