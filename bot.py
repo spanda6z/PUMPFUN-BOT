@@ -535,7 +535,8 @@ async def render_user_promotions(pool, user_id: int) -> str:
         """SELECT o.id,o.mint,o.tier,o.duration_hours,o.amount_lamports,o.paid_lamports,
                   o.wallet_address,o.status,o.expires_at,o.created_at,
                   p.status AS promotion_status,p.starts_at,p.ends_at
-           FROM orders o LEFT JOIN promotions p ON p.order_id=o.id
+           FROM orders o LEFT JOIN promotions p
+             ON p.order_id=o.id OR p.id=o.extension_of_promotion_id
            WHERE o.user_id=$1 ORDER BY o.created_at DESC LIMIT 10""",
         user_id,
     )
