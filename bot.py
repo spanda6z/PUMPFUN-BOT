@@ -1110,6 +1110,18 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
     action = query.data
+    if action.startswith("queue_join:"):
+        try:
+            _, queue_tier, queue_duration = action.split(":")
+            if queue_tier not in {"starter", "boost", "premium"} or int(queue_duration) not in {3, 6, 12, 24}:
+                raise ValueError("invalid queue selection")
+            context.user_data["queue_join_approved"] = (
+                f"{queue_tier}:{int(queue_duration)}:{context.user_data.get('pending_ca')}"
+            )
+            action = f"buy_duration:{queue_tier}:{int(queue_duration)}"
+        except (ValueError, TypeError):
+            await query.edit_message_text("That queue request is no longer valid. Please choose your package again.")
+            return
     if action == "menu":
         await show_menu(update, context, edit=True)
     elif action == "track":
@@ -1364,6 +1376,43 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 f"The {tier.title()} promotion tier is currently unavailable. Please contact support."
             )
             return
+        active_slots = int(await pool.fetchval(
+            """SELECT COUNT(*) FROM promotions
+               WHERE tier=$1 AND (
+                 (status='live' AND ends_at>NOW()) OR status='publishing'
+               )""",
+            tier,
+        ) or 0)
+        queue_key = f"{tier}:{duration_hours}:{mint}"
+        queue_approved = context.user_data.get("queue_join_approved") == queue_key
+        if active_slots >= slot_limit and not queue_approved:
+            next_slot = await pool.fetchval(
+                """SELECT MIN(ends_at) FROM promotions
+                   WHERE tier=$1 AND status='live' AND ends_at>NOW()""",
+                tier,
+            )
+            queued_ahead = int(await pool.fetchval(
+                "SELECT COUNT(*) FROM promotions WHERE tier=$1 AND status='queued'", tier
+            ) or 0)
+            estimate = (
+                next_slot.strftime("%Y-%m-%d %H:%M UTC")
+                if next_slot else "after the current publishing slot clears"
+            )
+            await query.edit_message_text(
+                f"⏳ <b>{tier.title()} is full</b>\n"
+                f"Current slots: {active_slots}/{slot_limit}\n"
+                f"Queue ahead: {queued_ahead}\n"
+                f"Estimated first slot release: <b>{estimate}</b>\n\n"
+                "You won't be charged until you confirm and receive an order wallet. "
+                "Queue order is FIFO within this tier.",
+                parse_mode="HTML",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Join queue", callback_data=f"queue_join:{tier}:{duration_hours}")],
+                    [InlineKeyboardButton("Choose another package", callback_data="promote_confirm")],
+                    [InlineKeyboardButton("⬅️ Back", callback_data="menu")],
+                ]),
+            )
+            return
         try:
             price_lamports = int(price * Decimal(1_000_000_000))
             if Decimal(price_lamports) / Decimal(1_000_000_000) != price:
@@ -1378,6 +1427,19 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                 "Checkout is temporarily unavailable. Please contact support."
             )
             return
+        if queue_approved:
+            await pool.execute(
+                """UPDATE orders SET queue_joined_at=COALESCE(queue_joined_at,NOW()),
+                   estimated_start_at=COALESCE(estimated_start_at,$2)
+                   WHERE id=$1""",
+                order["id"],
+                await pool.fetchval(
+                    """SELECT MIN(ends_at) FROM promotions
+                       WHERE tier=$1 AND status='live' AND ends_at>NOW()""",
+                    tier,
+                ),
+            )
+            context.user_data.pop("queue_join_approved", None)
         await query.edit_message_text(
             "💎 <b>Promotion order created</b>\n\n"
             f"Tier: <b>{escape(tier.title())}</b> · {order['duration_hours']} hours\n"
